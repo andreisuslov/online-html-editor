@@ -28,7 +28,8 @@ const READER_CSS = `
   table { border-collapse: collapse; } td, th { border: 1px solid #c9d3da; padding: 6px 10px; }`;
 const REVEAL_CSS = 'body * { opacity: 1 !important; visibility: visible !important; animation: none !important; transition: none !important; }';
 
-const el1 = (doc, html) => { const t = doc.createElement('template'); t.innerHTML = html; return doc.importNode(t.content, true); };
+const el1 = (doc, html) => { const t = doc.createElement('template'); t.innerHTML = html; t.content.querySelectorAll('meta[http-equiv]').forEach((m) => m.remove()); return doc.importNode(t.content, true); };
+const openLink = (a) => { if (/^(https?|mailto|tel):/i.test(a.href)) window.open(a.href, '_blank', 'noopener'); };
 const next = (el) => el.nextElementSibling;
 const textLen = (n) => n.textContent.length;
 
@@ -76,6 +77,7 @@ export class Visual {
       const scroll = this.win?.scrollY || 0;
       const old = this.frame;
       Object.assign(this, { frame, doc, win: frame.contentWindow, prefix: parsed.prefix, styled: shell.styled, hover: null });
+      if (shell.config && this.win.tailwind) this.win.tailwind.config = this.win.JSON.parse(JSON.stringify(shell.config));
       this.fill(parsed);
       this.applySheets();
       doc.body.contentEditable = 'true';
@@ -418,7 +420,7 @@ export class Visual {
       h('label', { class: 'check' }, tab, 'Open in new tab'),
       h('div', { class: 'row' }, h('button', { class: 'btn primary' }, a ? 'Update link' : 'Add link'),
         a && h('button', { type: 'button', class: 'btn', onclick: () => { url.value = ''; apply(); } }, 'Remove'),
-        a && h('button', { type: 'button', class: 'btn', onclick: () => window.open(a.href, '_blank', 'noopener') }, 'Open'))), rect);
+        a && h('button', { type: 'button', class: 'btn', onclick: () => openLink(a) }, 'Open'))), rect);
     url.focus(); url.select();
   }
   colorPopover(anchor) {
@@ -893,8 +895,8 @@ export class Visual {
     const up = () => { if (this.mouseDown) { this.mouseDown = false; setTimeout(() => this.showBubble()); } };
     on('mouseup', up); addEventListener('mouseup', up);
     on('click', (e) => {
-      const t = e.target, a = t.closest?.('a[href]');
-      if (a) { e.preventDefault(); if (e.metaKey || e.ctrlKey) window.open(a.href, '_blank', 'noopener'); }
+      const t = e.target, a = t.closest?.('a');
+      if (a) { e.preventDefault(); if (e.metaKey || e.ctrlKey) openLink(a); }
       if (t.closest?.('summary') && e.offsetX > 22) e.preventDefault(); else if (t.closest?.('summary')) setTimeout(() => this.commit());
       if (t.nodeName === 'INPUT' && t.type === 'checkbox') { t.toggleAttribute('checked', t.checked); this.commit(); }
       if (t === this.body || t === doc.documentElement) { // clicking the empty area below the content
@@ -925,8 +927,10 @@ export class Visual {
   copy(e) {
     const r = this.range; if (!r || r.collapsed) return false;
     e.preventDefault();
-    const d = h('div'); d.append(document.importNode(r.cloneContents(), true));
-    d.querySelectorAll('*').forEach((x) => x.removeAttribute('data-galley-empty'));
+    // Built in an inert document: page content must never become live in the editor's own document.
+    const inert = document.implementation.createHTMLDocument(''), d = inert.createElement('div');
+    d.append(inert.importNode(r.cloneContents(), true));
+    d.querySelectorAll('*').forEach((x) => { for (const a of [...x.attributes]) if (/^on|^data-galley-/i.test(a.name)) x.removeAttribute(a.name); });
     e.clipboardData.setData('text/html', CLIP + d.innerHTML); e.clipboardData.setData('text/plain', this.sel.toString());
     return true;
   }

@@ -4,6 +4,7 @@
 // original text of every tag and text run. When serializing, anything the user has not changed is
 // written back exactly as it was, so an edit to one paragraph only changes that paragraph.
 import { parse } from 'parse5';
+import { readLiteral } from './literal.js';
 
 const HTML = 'http://www.w3.org/1999/xhtml';
 const VOID = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
@@ -110,7 +111,8 @@ export function buildBody({ source, end, body }, doc) {
     }
     if (!n.tagName) return null;
     const el = makeElement(doc, n);
-    for (const a of n.attrs) setAttr(doc, el, a);
+    // A refresh in the body would navigate the editor away. Its source text is still kept in the record.
+    for (const a of n.attrs) if (n.tagName !== 'meta' || a.name !== 'http-equiv') setAttr(doc, el, a);
     const children = (n.content || n).childNodes;
     const target = n.content && el.content ? el.content : el;
     for (const c of children) { const b = build(c); if (b) target.append(b); }
@@ -233,12 +235,19 @@ export function canvasShell(prefix) {
   const d = new DOMParser().parseFromString(prefix, 'text/html');
   d.querySelectorAll('meta[http-equiv]').forEach((m) => { if (/refresh|content-security/i.test(m.httpEquiv)) m.remove(); });
   const nonce = crypto.randomUUID().replaceAll('-', '');
-  const tw = /^https:\/\/(cdn\.tailwindcss\.com(\/|\?|$)|cdn\.jsdelivr\.net\/npm\/@tailwindcss\/browser)/;
-  const scripts = [...d.querySelectorAll('script')];
-  const tailwind = scripts.some((s) => tw.test(s.src));
-  for (const s of scripts) {
-    if (tailwind && (tw.test(s.src) || /^\s*tailwind\.config\s*=\s*\{/.test(s.textContent))) s.setAttribute('nonce', nonce);
-    else s.remove();
+  const tw = /^https:\/\/(cdn\.tailwindcss\.com\/?[\w.-]*(\?plugins=[\w,@.-]*)?|cdn\.jsdelivr\.net\/npm\/@tailwindcss\/browser(@[\w.-]+)?(\/[\w./-]*)?)$/;
+  let tailwind = false, config = null;
+  for (const s of d.querySelectorAll('script')) {
+    if (tw.test(s.src)) {
+      const only = d.createElement('script');
+      only.src = s.src; only.setAttribute('nonce', nonce);
+      s.replaceWith(only); tailwind = true;
+    } else {
+      // The page's own code never runs. Its Tailwind settings are read as data and handed over by the editor.
+      const m = s.textContent.match(/^\s*(?:window\.)?tailwind\.config\s*=([^]*)$/);
+      if (m) config = readLiteral(m[1]) || config;
+      s.remove();
+    }
   }
   const csp = d.createElement('meta');
   csp.httpEquiv = 'Content-Security-Policy';
@@ -247,5 +256,5 @@ export function canvasShell(prefix) {
   d.body.replaceChildren();
   const styled = tailwind || !!d.querySelector('style, link[rel~=stylesheet]');
   const doctype = d.doctype || !/<(html|body|head)\b/i.test(prefix) ? '<!DOCTYPE html>' : '';
-  return { html: doctype + d.documentElement.outerHTML, styled };
+  return { html: doctype + d.documentElement.outerHTML, styled, config: tailwind ? config : null };
 }

@@ -132,6 +132,20 @@ const tests = {
     assert.equal(await t.src(), '<p>Fresher <b>start</b></p>');
     assert.equal(await t.page.evaluate(() => window.__galley.code.value), '<p>Fresher <b>start</b></p>');
   },
+  async 'page code never runs in the editor'(t) {
+    await t.page.route('https://cdn.tailwindcss.com/**', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.tailwind = {}; window.TW = 1;' }));
+    const cfg = (c) => `<html><head><script src="https://cdn.tailwindcss.com"></script><script>tailwind.config = ${c}</script></head><body>
+<meta http-equiv="refresh" content="0;url=/icon.svg"><p>Hi <img src=nope.png onerror="top.HACKED=1"> there</p><a href="javascript:top.HACKED=1">x</a></body></html>`;
+    const state = () => t.page.evaluate(() => { const w = window.__galley.visual.win; return [window.HACKED, w.TW, JSON.stringify(w.tailwind?.config), w.location.href]; });
+    const good = cfg("{ theme: { extend: { colors: { 'brand': '#f00', }, }, }, /* note */ }");
+    await t.open(good);
+    let s = await state(); assert.equal(s[1], 1); assert.equal(s[2], '{"theme":{"extend":{"colors":{"brand":"#f00"}}}}');
+    const copied = await t.page.evaluate(() => { const v = window.__galley.visual, out = {}; v.sel.selectAllChildren(v.doc.querySelector('p')); v.copy({ preventDefault() {}, clipboardData: { setData: (k, x) => { out[k] = x; } } }); return out['text/html']; });
+    assert.match(copied, /<img/); assert.ok(!/onerror/.test(copied));
+    await t.page.waitForTimeout(500); s = await state(); assert.equal(s[0], undefined); assert.ok(!s[3].includes('icon.svg'));
+    await t.caret('p', 2); await t.type('!'); assert.equal(await t.src(), good.replace('<p>Hi', '<p>Hi!'));
+    for (const bad of ['{}; top.HACKED = 1', '{ a: (top.HACKED = 1) }', '{ a: `${top.HACKED = 1}` }']) { await t.open(cfg(bad)); await t.page.waitForTimeout(100); s = await state(); assert.equal(s[0], undefined, bad); assert.equal(s[2], undefined, bad); }
+  },
   async 'tools: replace, clean, format, table, preview, drafts'(t) {
     await t.open(wrap('<p style="color:red">foo <span>bar</span> foo</p>\n<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>'));
     await t.page.click('[aria-label=Tools]'); await t.page.click('.menu-item:has-text("Find and replace")');
