@@ -234,6 +234,9 @@ export function serialize(root, prefix = '', suffix = '') {
 export function canvasShell(prefix) {
   const d = new DOMParser().parseFromString(prefix, 'text/html');
   d.querySelectorAll('meta[http-equiv]').forEach((m) => { if (/refresh|content-security/i.test(m.httpEquiv)) m.remove(); });
+  // This markup is parsed a second time, with scripting on. Keep only elements that read the same both ways:
+  // <noscript>, for one, turns into raw text and can release tags hidden in its attributes.
+  for (const n of [...d.head.childNodes]) if (!/^(STYLE|LINK|BASE|META|TITLE|SCRIPT)$/.test(n.nodeName)) n.remove();
   const nonce = crypto.randomUUID().replaceAll('-', '');
   const tw = /^https:\/\/(cdn\.tailwindcss\.com\/?[\w.-]*(\?plugins=[\w,@.-]*)?|cdn\.jsdelivr\.net\/npm\/@tailwindcss\/browser(@[\w.-]+)?(\/[\w./-]*)?)$/;
   let tailwind = false, config = null;

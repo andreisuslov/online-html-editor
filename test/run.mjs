@@ -144,6 +144,10 @@ const tests = {
     assert.match(copied, /<img/); assert.ok(!/onerror/.test(copied));
     await t.page.waitForTimeout(500); s = await state(); assert.equal(s[0], undefined); assert.ok(!s[3].includes('icon.svg'));
     await t.caret('p', 2); await t.type('!'); assert.equal(await t.src(), good.replace('<p>Hi', '<p>Hi!'));
+    const hidden = '<html><head><noscript><link title="&lt;/noscript&gt;&lt;meta http-equiv=refresh content=0;url=/icon.svg&gt;"></noscript><style>p{color:red}</style></head><body><p>Hi</p></body></html>';
+    await t.open(hidden); await t.page.waitForTimeout(500); assert.ok(!(await state())[3].includes('icon.svg'), 'hidden redirect fired');
+    assert.equal(await t.page.evaluate(() => window.__galley.visual.doc.querySelectorAll('meta[http-equiv=refresh]').length), 0, 'hidden redirect present');
+    await t.caret('p', 2); await t.type('!'); assert.equal(await t.src(), hidden.replace('Hi', 'Hi!'));
     for (const bad of ['{}; top.HACKED = 1', '{ a: (top.HACKED = 1) }', '{ a: `${top.HACKED = 1}` }']) { await t.open(cfg(bad)); await t.page.waitForTimeout(100); s = await state(); assert.equal(s[0], undefined, bad); assert.equal(s[2], undefined, bad); }
   },
   async 'tools: replace, clean, format, table, preview, drafts'(t) {
