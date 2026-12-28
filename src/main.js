@@ -262,7 +262,7 @@ function drawInspector() { inspector(ui.insp, visual.current, { win: visual.win,
 function toggleInspector(on = ui.insp.hidden) { ui.insp.hidden = !on; if (on) drawInspector(); }
 async function sidebar() {
   if (!ui.side) return;
-  const heads = visual.doc?.body ? [...visual.body.querySelectorAll('h1,h2,h3')].filter((x) => x.textContent.trim()) : [];
+  const heads = visual.body ? [...visual.body.querySelectorAll('h1,h2,h3')].filter((x) => x.textContent.trim()) : [];
   const docs = await docList(app.doc?.id, sidebar); if (!ui.side) return;
   ui.side.replaceChildren(
     h('button', { class: 'link', onclick: home }, icon('newfile', 17), 'Paste or start new'), h('button', { class: 'link', onclick: browse }, icon('folder', 17), 'Open a file'),
@@ -270,7 +270,7 @@ async function sidebar() {
     h('h2', {}, 'Your documents'), ...docs);
 }
 function refreshMeta() {
-  if (!app.doc || !visual?.doc?.body) return;
+  if (!app.doc || !visual?.body) return;
   const words = (visual.body.innerText.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).length;
   ui.count.textContent = `${words.toLocaleString()} words, ${(new Blob([app.doc.source]).size / 1024).toFixed(1)} KB`;
   document.title = `${app.doc.name} | Galley`; sidebar();

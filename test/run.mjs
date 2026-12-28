@@ -151,6 +151,14 @@ const tests = {
     const root = '<html onclick="top.HACKED=1" onmousemove="top.HACKED=1"><head onclick="top.HACKED=1"><title>t</title></head><body onclick="top.HACKED=1" onkeydown="top.HACKED=1"><p onclick="top.HACKED=1">Hi</p></body></html>';
     await t.open(root); await t.canvas().locator('p').click(); await t.caret('p', 2); await t.type('!');
     assert.equal((await state())[0], undefined, 'root event handler ran'); assert.equal(await t.src(), root.replace('Hi', 'Hi!'));
+    const named = '<html><head><noscript><img name=head></noscript><title>t</title></head><body><p onclick="top.HACKED=1">Hi</p></body></html>';
+    await t.open(named); await t.canvas().locator('p').click(); assert.equal((await state())[0], undefined, 'name=head removed the policy');
+    // Names that shadow document and form properties
+    const evil = '<html onclick="top.HACKED=1"><head><noscript><img name=head><img name=documentElement></noscript><title>t</title></head>\n<body><p>Hi</p><img name=body onerror="top.HACKED=1" src=no.png><img name=createElement><img name=getSelection>\n<form name=querySelectorAll><input name=attributes><input name=childNodes><input name=id><input id=parentNode><input name=email></form></body></html>';
+    await t.open(evil); await t.canvas().locator('p').click(); await t.caret('p', 2); await t.key('Mod+b'); await t.type('!');
+    assert.equal((await state())[0], undefined, 'shadowed name let code run'); assert.equal(await t.src(), evil.replace('Hi', 'Hi<strong>!</strong>'));
+    await t.page.evaluate(() => { const v = window.__galley.visual; v.duplicate(v.body.querySelector('form')); });
+    assert.match(await t.src(), /<form name="querySelectorAll"><input name="attributes"><input name="childNodes"><input name="id"><input><input name="email"><\/form>/);
     for (const bad of ['{}; top.HACKED = 1', '{ a: (top.HACKED = 1) }', '{ a: `${top.HACKED = 1}` }']) { await t.open(cfg(bad)); await t.page.waitForTimeout(100); s = await state(); assert.equal(s[0], undefined, bad); assert.equal(s[2], undefined, bad); }
   },
   async 'tools: replace, clean, format, table, preview, drafts'(t) {

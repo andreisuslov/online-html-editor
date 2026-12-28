@@ -1,4 +1,4 @@
-import { parseSource, buildBody, serialize, canvasShell, markMoved, markHelper, isOriginal } from './doc.js';
+import { parseSource, buildBody, serialize, prepareCanvas, maskNames, markMoved, markHelper, isOriginal } from './doc.js';
 import { h, icon, iconButton, menu, popover, closePopover, place, toast, pickFile, dialog, keys } from './ui.js';
 import { TYPES, INSERTS, COLORS, HIGHLIGHTS } from './blocks.js';
 import { cleanPasted, rename, unwrap } from './clean.js';
@@ -28,7 +28,7 @@ const READER_CSS = `
   table { border-collapse: collapse; } td, th { border: 1px solid #c9d3da; padding: 6px 10px; }`;
 const REVEAL_CSS = 'body * { opacity: 1 !important; visibility: visible !important; animation: none !important; transition: none !important; }';
 
-const el1 = (doc, html) => { const t = doc.createElement('template'); t.innerHTML = html; t.content.querySelectorAll('meta[http-equiv]').forEach((m) => m.remove()); return doc.importNode(t.content, true); };
+const el1 = (doc, html) => { const t = doc.createElement('template'); t.innerHTML = html; t.content.querySelectorAll('meta[http-equiv]').forEach((m) => m.remove()); return doc.importNode(maskNames(t.content), true); };
 const openLink = (a) => { if (/^(https?|mailto|tel):/i.test(a.href)) window.open(a.href, '_blank', 'noopener'); };
 const next = (el) => el.nextElementSibling;
 const textLen = (n) => n.textContent.length;
@@ -69,19 +69,15 @@ export class Visual {
       frame.style.visibility = 'hidden';
       this.stage.insertBefore(frame, this.over);
       const doc = frame.contentDocument;
-      const shell = canvasShell(parsed.prefix);
-      doc.open(); doc.write(shell.html); doc.close();
-      const until = Date.now() + 5000;
-      while ((doc.readyState === 'loading' || !doc.body) && Date.now() < until) await new Promise((r) => setTimeout(r, 15));
+      const shell = await prepareCanvas(parsed, doc, frame.contentWindow);
       if (turn !== this.load) { frame.remove(); return false; }
       const scroll = this.win?.scrollY || 0;
       const old = this.frame;
-      Object.assign(this, { frame, doc, win: frame.contentWindow, prefix: parsed.prefix, styled: shell.styled, hover: null });
-      if (shell.config && this.win.tailwind) this.win.tailwind.config = this.win.JSON.parse(JSON.stringify(shell.config));
+      Object.assign(this, { frame, doc, body: shell.body, win: frame.contentWindow, prefix: parsed.prefix, styled: shell.styled, hover: null });
       this.fill(parsed);
       this.applySheets();
-      doc.body.contentEditable = 'true';
-      doc.body.spellcheck = false;
+      this.body.contentEditable = 'true';
+      this.body.spellcheck = false;
       this.bindDoc(doc);
       frame.style.visibility = '';
       old?.remove();
@@ -98,7 +94,7 @@ export class Visual {
     return true;
   }
   fill(parsed) {
-    const { body } = this.doc;
+    const { body } = this;
     this.selected = this.hover = null;
     this.suffix = parsed.suffix;
     body.replaceChildren(buildBody(parsed, this.doc));
@@ -122,7 +118,6 @@ export class Visual {
   }
   setReveal(on) { this.reveal = on; this.applySheets(); this.position(); }
   setPlain(on) { this.plain = on; this.applySheets(); this.position(); }
-  get body() { return this.doc.body; }
 
   // ---------- committing ----------
   commit(kind = 'edit') {
@@ -263,7 +258,7 @@ export class Visual {
   }
   duplicate(e) {
     const c = e.cloneNode(true);
-    [c, ...c.querySelectorAll('[id]')].forEach((x) => x.removeAttribute('id'));
+    [c, ...c.querySelectorAll('[id],[data-galley-id]')].forEach((x) => { x.removeAttribute('id'); x.removeAttribute('data-galley-id'); });
     this.after(e, c); this.select(c); this.commit();
   }
   removeBlock(e) {
@@ -943,7 +938,7 @@ export class Visual {
     this.raf = requestAnimationFrame(() => { this.raf = 0; this.paint(); });
   }
   paint() {
-    if (!this.frame || !this.doc?.body) return;
+    if (!this.frame || !this.body) return;
     const u = this.ui, s = this.stage.getBoundingClientRect(), f = this.frame.getBoundingClientRect(), dx = f.left - s.left, dy = f.top - s.top;
     const box = (el, x, y, w, ht) => { el.style.display = el === u.handle ? 'flex' : 'block'; el.style.transform = `translate(${x}px, ${y}px)`; if (w != null) { el.style.width = w + 'px'; el.style.height = ht + 'px'; } };
     const hide = (...a) => a.forEach((x) => { x.style.display = 'none'; });

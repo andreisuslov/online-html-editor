@@ -26,7 +26,22 @@ const isWs = (s) => !/[^ \t\n\r\f]/.test(s);
 const escAttr = (s) => s.replace(/&/g, '&amp;').replace(/\u00a0/g, '&nbsp;').replace(/"/g, '&quot;');
 export const escText = (s) => s.replace(/&/g, '&amp;').replace(/\u00a0/g, '&nbsp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-const attrsOf = (el) => [...el.attributes].filter((a) => !a.name.startsWith(PRIVATE));
+// An element named "body" or "attributes" replaces that property on its document or form. Such names are
+// kept under a private attribute while editing and written back under their own.
+const NAMED = /^(button|embed|fieldset|form|iframe|img|input|object|output|select|textarea)$/;
+const shadows = (el, name, value) => (name === 'name' || name === 'id') && NAMED.test(el.localName) &&
+  (value in HTMLFormElement.prototype || value in HTMLDocument.prototype);
+const MASKED = { [PRIVATE + 'name']: 'name', [PRIVATE + 'id']: 'id' };
+export function maskNames(root) {
+  for (const el of root.querySelectorAll('[name],[id]')) for (const k of ['name', 'id']) {
+    const v = Element.prototype.getAttribute.call(el, k);
+    if (v !== null && shadows(el, k, v)) { Element.prototype.removeAttribute.call(el, k); Element.prototype.setAttribute.call(el, PRIVATE + k, v); }
+  }
+  return root;
+}
+
+const attrsOf = (el) => [...el.attributes].filter((a) => !a.name.startsWith(PRIVATE) || MASKED[a.name])
+  .map((a) => ({ name: MASKED[a.name] || a.name, value: a.value }));
 const signature = (el) => JSON.stringify(attrsOf(el).map((a) => [a.name, a.value]));
 
 export function parseSource(source) {
@@ -58,12 +73,14 @@ export function parseSource(source) {
     const at = source.slice(from).search(/<\/(body|html)\s*>/i);
     end = at < 0 ? source.length : from + at;
   }
-  return { source, body, prefix: source.slice(0, start), suffix: source.slice(end), end };
+  const head = html.childNodes.find((n) => n.tagName === 'head');
+  const quirks = tree.mode === 'quirks' && /<(html|body|head)\b/i.test(source);
+  return { source, html, head, body, quirks, prefix: source.slice(0, start), suffix: source.slice(end), end };
 }
 
 function setAttr(doc, el, a) {
   if (a.namespace) return void el.setAttributeNS(a.namespace, a.prefix ? `${a.prefix}:${a.name}` : a.name, a.value);
-  try { el.setAttribute(a.name, a.value); } catch {
+  try { el.setAttribute(shadows(el, a.name, a.value) ? PRIVATE + a.name : a.name, a.value); } catch {
     // Names such as @click are legal in source but rejected by some DOM implementations.
     const t = doc.createElement('template');
     t.innerHTML = `<i ${a.name}=""></i>`;
@@ -227,39 +244,43 @@ export function serialize(root, prefix = '', suffix = '') {
   return { html: parts.join(''), ranges };
 }
 
+const TAILWIND = /^https:\/\/(cdn\.tailwindcss\.com\/?[\w.-]*(\?plugins=[\w,@.-]*)?|cdn\.jsdelivr\.net\/npm\/@tailwindcss\/browser(@[\w.-]+)?(\/[\w./-]*)?)$/;
+const attr = (n, name) => n.attrs.find((a) => a.name === name)?.value ?? '';
+
 /**
- * Head markup for the editing canvas. Page scripts are blocked. The one exception is Tailwind's
- * CDN build, because without it such pages have no CSS at all.
+ * Prepares an empty frame for editing. The frame starts from a fixed document whose policy blocks scripts, and
+ * page parts are then added one by one from parsed data, so page markup is never parsed before the policy applies.
+ * The one script allowed is Tailwind's CDN build, because without it such pages have no CSS at all.
  */
-export function canvasShell(prefix) {
-  const d = new DOMParser().parseFromString(prefix, 'text/html');
-  d.querySelectorAll('meta[http-equiv]').forEach((m) => { if (/refresh|content-security/i.test(m.httpEquiv)) m.remove(); });
-  // This markup is parsed a second time, with scripting on. Keep only elements that read the same both ways:
-  // <noscript>, for one, turns into raw text and can release tags hidden in its attributes.
-  for (const n of [...d.head.childNodes]) if (!/^(STYLE|LINK|BASE|META|TITLE|SCRIPT)$/.test(n.nodeName)) n.remove();
-  // <html> is parsed before the policy below applies, so its event handlers have to go.
-  for (const e of d.querySelectorAll('*')) for (const a of [...e.attributes]) if (/^on/i.test(a.name)) e.removeAttribute(a.name);
+export async function prepareCanvas({ html, head, body, quirks }, doc, win) {
   const nonce = crypto.randomUUID().replaceAll('-', '');
-  const tw = /^https:\/\/(cdn\.tailwindcss\.com\/?[\w.-]*(\?plugins=[\w,@.-]*)?|cdn\.jsdelivr\.net\/npm\/@tailwindcss\/browser(@[\w.-]+)?(\/[\w./-]*)?)$/;
-  let tailwind = false, config = null;
-  for (const s of d.querySelectorAll('script')) {
-    if (tw.test(s.src)) {
-      const only = d.createElement('script');
-      only.src = s.src; only.setAttribute('nonce', nonce);
-      s.replaceWith(only); tailwind = true;
-    } else {
-      // The page's own code never runs. Its Tailwind settings are read as data and handed over by the editor.
-      const m = s.textContent.match(/^\s*(?:window\.)?tailwind\.config\s*=([^]*)$/);
+  const parts = (head?.childNodes || []).filter((n) => n.tagName);
+  const sources = parts.filter((n) => n.tagName === 'script').map((n) => { try { return new URL(attr(n, 'src'), 'https://none.invalid/').href; } catch { return ''; } }).filter((u) => TAILWIND.test(u));
+  const policy = `script-src ${sources.length ? `'nonce-${nonce}' 'unsafe-eval'` : "'none'"}; object-src 'none'`;
+  doc.open();
+  doc.write(`${quirks ? '' : '<!DOCTYPE html>'}<html><head><meta http-equiv="Content-Security-Policy" content="${policy}"></head><body></body></html>`);
+  doc.close();
+  const root = doc.documentElement, [liveHead, liveBody] = root.children;
+  const copy = (n, el) => { for (const a of n.attrs) if (!/^on/i.test(a.name)) setAttr(doc, el, a); return el; };
+  copy(html, root); copy(body, liveBody);
+  let styled = sources.length > 0, config = null;
+  for (const n of parts) {
+    const text = n.childNodes.map((c) => c.value || '').join('');
+    if (n.tagName === 'style' || (n.tagName === 'link' && /\bstylesheet\b/i.test(attr(n, 'rel')))) styled = true;
+    else if (n.tagName === 'script') { // never run: Tailwind settings are read as data
+      const m = text.match(/^\s*(?:window\.)?tailwind\.config\s*=([^]*)$/);
       if (m) config = readLiteral(m[1]) || config;
-      s.remove();
-    }
+      continue;
+    } else if (n.tagName !== 'base' && !(n.tagName === 'meta' && !attr(n, 'http-equiv'))) continue;
+    const el = copy(n, doc.createElement(n.tagName));
+    if (n.tagName === 'style') el.textContent = text;
+    liveHead.append(el);
   }
-  const csp = d.createElement('meta');
-  csp.httpEquiv = 'Content-Security-Policy';
-  csp.content = `script-src ${tailwind ? `'nonce-${nonce}' 'unsafe-eval'` : "'none'"}; object-src 'none'`;
-  d.head.prepend(csp);
-  d.body.replaceChildren();
-  const styled = tailwind || !!d.querySelector('style, link[rel~=stylesheet]');
-  const doctype = d.doctype || !/<(html|body|head)\b/i.test(prefix) ? '<!DOCTYPE html>' : '';
-  return { html: doctype + d.documentElement.outerHTML, styled, config: tailwind ? config : null };
+  await Promise.race([new Promise((r) => setTimeout(r, 5000)), Promise.all(sources.map((src) => new Promise((done) => {
+    const s = doc.createElement('script');
+    s.onload = s.onerror = done; s.nonce = nonce; s.src = src; s.async = false;
+    liveHead.append(s);
+  })))]);
+  if (config && win.tailwind) win.tailwind.config = win.JSON.parse(JSON.stringify(config));
+  return { styled, body: liveBody };
 }

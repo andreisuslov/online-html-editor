@@ -1,4 +1,4 @@
-import { setRaw } from './doc.js';
+import { setRaw, maskNames } from './doc.js';
 
 export const unwrap = (el) => el.replaceWith(...el.childNodes);
 export function rename(el, tag) {
@@ -19,7 +19,7 @@ const MEDIA = 'img,video,audio,iframe,svg,canvas,input,hr,embed,object,button,se
 // [id, label, on by default, action]
 export const CLEANERS = [
   ['styles', 'Remove inline styles', false, (b) => each(b, '[style]', (e) => e.removeAttribute('style'))],
-  ['classes', 'Remove classes and IDs', false, (b) => each(b, '[class],[id]', (e) => { e.removeAttribute('class'); e.removeAttribute('id'); })],
+  ['classes', 'Remove classes and IDs', false, (b) => each(b, '[class],[id],[data-galley-id]', (e) => { e.removeAttribute('class'); e.removeAttribute('data-galley-id'); e.removeAttribute('id'); })],
   ['attrs', 'Remove all attributes except links and media sources', false, (b) => each(b, '*', (e) => {
     if (e.closest('svg')) return;
     for (const a of [...e.attributes]) if (!/^(href|src|srcset|alt|colspan|rowspan|type|open|checked)$/.test(a.name)) e.removeAttribute(a.name);
@@ -60,8 +60,10 @@ export const CLEANERS = [
 
 /** Pasted HTML from Word, Docs, Notion or a web page: keep structure, drop the junk. */
 export function cleanPasted(html, internal) {
-  const d = new DOMParser().parseFromString(html, 'text/html');
-  const b = d.body;
+  const t = document.createElement('template'); // inert: nothing loads or runs
+  t.innerHTML = html;
+  const d = t.content.ownerDocument, b = d.createElement('div');
+  b.append(maskNames(t.content));
   each(b, 'script,style,meta,link,title,noscript,xml', (e) => e.remove());
   const w = d.createTreeWalker(b, 128), comments = [];
   while (w.nextNode()) comments.push(w.currentNode);
