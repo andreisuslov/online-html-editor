@@ -1,0 +1,175 @@
+// Drives the built editor in real browsers. Usage: node test/run.mjs [chromium|webkit|firefox ...]
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import * as pw from 'playwright';
+
+const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', woff2: 'font/woff2' };
+const server = createServer(async (q, r) => {
+  try { const p = q.url === '/' ? '/index.html' : q.url.split('?')[0]; r.setHeader('content-type', types[p.split('.').pop()] || 'text/plain'); r.end(await readFile(new URL('../docs' + p, import.meta.url))); } catch { r.statusCode = 404; r.end(); }
+}).listen(0);
+const url = `http://localhost:${server.address().port}/`;
+
+export const PAGE = `<!doctype html>
+<HTML lang='en' class=no-js>
+<head>
+<meta charset=utf-8><title>Caf&eacute; &amp; Bar</title>
+<style>.card{padding:20px} .grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}</style>
+<script>document.documentElement.className = 'js'; window.HACKED = 1; parent.HACKED = 1;</script>
+</head>
+<body class="home"   data-x='1'>
+  <!-- header -->
+  <header><nav><a href=/a>One</a> <a href="/b" >Two</a></nav></header>
+  <h1 id=top>Hello&nbsp;&mdash; <em>world</em></h1>
+  <p class='lead'>First   paragraph &copy; 2024<br/>second line</p>
+  <div class="grid">
+    <div class="card" @click="open = !open" x-data='{"a":1}'><h3>Card A</h3><p>Text A</p></div>
+    <div class="card"><h3>Card B</h3><p>Text B</p></div>
+  </div>
+  <ul>
+    <li>one
+    <li>two
+  </ul>
+  <table><tr><td>a<td>b</table>
+  <svg viewBox="0 0 10 10" width=20><linearGradient id="g"/><path d="M0 0L10 10"/></svg>
+  <img src=x.png onerror="parent.HACKED=2" alt="">
+  <pre>
+  keep   this
+</pre>
+  <input disabled value=hi>
+  <script>if (1 < 2 && 3) { parent.HACKED = 3 }</script>
+</body>
+</HTML>
+`;
+const wrap = (b) => `<!DOCTYPE html>\n<html>\n<head><title>t</title><style>p{margin:1em 0}</style></head>\n<body>\n${b}\n</body>\n</html>\n`;
+
+const tests = {
+  async 'untouched pages survive one edit byte for byte'(t) {
+    await t.open(PAGE); await t.caret('.lead', 5); await t.type('X');
+    assert.equal(await t.src(), PAGE.replace('First   paragraph', 'FirstX   paragraph'));
+    assert.equal(await t.page.evaluate(() => window.HACKED), undefined, 'page scripts must not run');
+  },
+  async 'odd documents round-trip'(t) {
+    for (const s of ['<h1>Fragment</h1>\n<p>No <b>head</b></p>', '<p>a<p>b<p>c', '<div><p>unclosed\n</body>\n</html>', 'just text', '<table><tr><td>x</table>', '<body><p>é&hellip;😀</p></body>\n<!-- end -->\n', '<title>x</title><p>y', '<ul><li>a<ul><li>b</ul></ul>',
+      '<template><p>t</p></template><p>z</p>', '<textarea>\n\nx</textarea><p>q</p>', '<x-card foo><o:p>hi</o:p></x-card>', '<select><option>a<option selected>b</select>']) {
+      await t.open(s);
+      const added = await t.page.evaluate(async () => { const { visual: v, app } = window.__galley; const m = v.doc.createComment('M'); v.body.append(m); v.commit(); const out = app.doc.source; m.remove(); v.commit(); return [out, app.doc.source]; });
+      assert.ok(added[0].includes('<!--M-->'), s);
+      const norm = (x) => t.page.evaluate((h) => { const d = new DOMParser().parseFromString(h, 'text/html'); return d.body.innerHTML.replace(/\s+/g, ' ').trim() + d.title; }, x);
+      assert.equal(await norm(added[1]), await norm(s), s);
+      if (!s.includes('unclosed')) assert.equal(added[1], s);
+    }
+  },
+  async 'enter, heading, markdown and undo'(t) {
+    await t.open(wrap('  <h1>Title</h1>\n  <p class="x">Hello world</p>'));
+    await t.caret('h1', 5); await t.key('Enter'); await t.type('## Sub'); 
+    assert.match(await t.src(), /<h1>Title<\/h1>\n {2}<h2>Sub<\/h2>\n {2}<p class="x">/);
+    await t.key('Enter'); await t.type('- one'); await t.key('Enter'); await t.type('two'); await t.key('Tab'); await t.key('Enter'); await t.key('Enter'); await t.key('Enter'); await t.type('after');
+    assert.match(await t.src(), /<ul>\s*<li>one\s*<ul>\s*<li>two<\/li>\s*<\/ul>\s*<\/li>\s*<\/ul>\s*<p>after<\/p>/);
+    await t.key('Enter'); await t.type('Some **bold** and `code` ok');
+    assert.match(await t.src(), /<p>Some <strong>bold<\/strong> and <code>code<\/code> ok<\/p>/);
+    assert.ok(!(await t.src()).includes('\u200b'));
+    for (let i = 0; i < 40; i++) await t.key('Mod+z');
+    assert.equal(await t.src(), wrap('  <h1>Title</h1>\n  <p class="x">Hello world</p>'));
+    await t.key('Mod+Shift+z'); assert.notEqual(await t.src(), wrap('  <h1>Title</h1>\n  <p class="x">Hello world</p>'));
+  },
+  async 'split and join paragraphs'(t) {
+    const s = wrap('<p class="x">Hello world</p>\n<p>Next</p>'); await t.open(s);
+    await t.caret('.x', 5); await t.key('Enter');
+    assert.match(await t.src(), /<p class="x">Hello<\/p>\n<p class="x"> world<\/p>/);
+    await t.key('Backspace');
+    assert.match(await t.src(), /<p class="x">Hello world<\/p>\n<p>Next<\/p>/);
+    assert.ok(!/<span/.test(await t.src()));
+  },
+  async 'slash menu inserts blocks'(t) {
+    await t.open(wrap('<p>Hello</p>'));
+    await t.caret('p', 5); await t.key('Enter'); await t.type('/tab'); assert.ok(await t.page.locator('.menu-item').first().isVisible());
+    await t.key('Enter'); await t.type('cell'); await t.key('Tab'); await t.type('two');
+    assert.match(await t.src(), /<p>Hello<\/p>\n<table[\s\S]*<th[^>]*>cell<\/th>\s*<th[^>]*>two<\/th>/);
+    assert.ok(!(await t.src()).includes('>/tab'));
+    await t.caret('p', 5); await t.key('Enter'); await t.type('/callout'); await t.key('Enter'); await t.type('Note');
+    assert.match(await t.src(), /<aside[^>]*>[\s\S]*Note/);
+    await t.caret('p', 5); await t.key('Enter'); await t.type('/code'); await t.key('Enter'); await t.type('a < b'); await t.key('Enter'); await t.type('c');
+    assert.match(await t.src(), /<pre><code>a &lt; b\nc\n?<\/code><\/pre>/);
+  },
+  async 'formatting toolbar'(t) {
+    await t.open(wrap('<p>Hello world</p>'));
+    await t.select('p', 0, 5); await t.page.waitForSelector('.bubble:not([hidden])');
+    await t.page.click('.bubble [aria-label^=Bold]'); assert.match(await t.src(), /<p><strong>Hello<\/strong> world<\/p>/);
+    await t.page.click('.bubble [aria-label^=Bold]'); assert.match(await t.src(), /<p>Hello world<\/p>/);
+    await t.page.click('.bubble [aria-label^=Link]'); await t.page.keyboard.type('example.com'); await t.page.keyboard.press('Enter');
+    assert.match(await t.src(), /<a href="https:\/\/example.com">Hello<\/a> world/);
+    await t.select('p', 6, 11); await t.page.click('.bubble [aria-label=Color]'); await t.page.click('.swatch[title="#b3261e"]');
+    assert.match(await t.src(), /<span style="color: ?(rgb\(179, 38, 30\)|#b3261e);?">world<\/span>/);
+    await t.select('p', 0, 5); await t.page.click('.bubble-type'); await t.page.click('.menu-item:has-text("Heading 2")');
+    assert.match(await t.src(), /<h2><a/);
+  },
+  async 'drag a block, across columns and down the page'(t) {
+    await t.open(PAGE);
+    await t.drag('.card:nth-child(1)', '.card:nth-child(2)', 0.9, 0.5, true);
+    let s = await t.src(); assert.ok(s.indexOf('Card B') < s.indexOf('Card A')); assert.ok(s.includes(`@click="open = !open" x-data='{"a":1}'`));
+    await t.open(wrap('<p id="a">A</p>\n<p id="b">B</p>\n<p id="c">C</p>'));
+    await t.drag('#a', '#c', 0.5, 0.9);
+    assert.equal(await t.src(), wrap('<p id="b">B</p>\n<p id="c">C</p>\n<p id="a">A</p>'));
+  },
+  async 'block menu and block selection keys'(t) {
+    await t.open(wrap('<p id="a">A</p>\n<p id="b">B</p>'));
+    await t.hover('#a'); await t.page.click('.grab'); await t.page.click('.menu-item:has-text("Duplicate")');
+    assert.match(await t.src(), /<p id="a">A<\/p>\n<p>A<\/p>\n<p id="b">/);
+    await t.key('Backspace'); assert.equal(await t.src(), wrap('<p id="a">A</p>\n<p id="b">B</p>'));
+    await t.caret('#a', 1); await t.key('Mod+Shift+ArrowDown'); assert.equal(await t.src(), wrap('<p id="b">B</p>\n<p id="a">A</p>'));
+  },
+  async 'paste cleans rich text and splits blocks'(t) {
+    await t.open(wrap('<p>Hello world</p>')); await t.caret('p', 5);
+    await t.paste('<meta><p class="MsoNormal" style="margin:0"><span style="font-weight:700">Bold</span> text<o:p></o:p></p><ul><li style="x">item</li></ul>');
+    assert.match(await t.src(), /<p>Hello<\/p>\n<p><strong>Bold<\/strong> text<\/p>\n<ul>\s*<li>item<\/li>\s*<\/ul>\n<p> world<\/p>/);
+  },
+  async 'code and visual stay in sync'(t) {
+    await t.open(wrap('<p>One</p>')); await t.page.click('[data-mode=split]');
+    await t.page.click('.cm-content'); await t.page.keyboard.press('ControlOrMeta+a'); await t.page.keyboard.insertText('<p>Fresh <b>start</b></p>');
+    await t.page.waitForFunction(() => window.__galley.visual.body.textContent.includes('Fresh start'));
+    await t.caret('p', 5); await t.type('er');
+    assert.equal(await t.src(), '<p>Fresher <b>start</b></p>');
+    assert.equal(await t.page.evaluate(() => window.__galley.code.value), '<p>Fresher <b>start</b></p>');
+  },
+  async 'tools: replace, clean, format, table, preview, drafts'(t) {
+    await t.open(wrap('<p style="color:red">foo <span>bar</span> foo</p>\n<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>'));
+    await t.page.click('[aria-label=Tools]'); await t.page.click('.menu-item:has-text("Find and replace")');
+    await t.page.fill('[aria-label=Find]', 'FOO'); await t.page.fill('[aria-label="Replace with"]', 'x$&'); await t.page.click('dialog .primary');
+    assert.match(await t.src(), /x\$&amp; <span>bar<\/span> x\$&amp;/);
+    await t.page.click('[aria-label=Tools]'); await t.page.click('.menu-item:has-text("Clean up")'); await t.page.check('[name=styles]'); await t.page.check('[name=spans]'); await t.page.click('dialog .primary');
+    await t.page.waitForTimeout(100); assert.match(await t.src(), /<p>x\$&amp; bar x\$&amp;<\/p>/);
+    await t.hover('table'); await t.page.click('.add-edge[title="Add row"]'); await t.page.click('.add-edge[title="Add column"]');
+    assert.equal(await t.canvas().locator('tr').count(), 3); assert.equal(await t.canvas().locator('td').count(), 4);
+    await t.page.click('[aria-label=Tools]'); await t.page.click('.menu-item:has-text("Format code")'); assert.match(await t.src(), /\n +<tr>/);
+    await t.page.click('[data-mode=preview]'); assert.ok(await t.page.locator('.preview iframe').isVisible());
+    await t.page.waitForTimeout(600); await t.page.reload(); await t.page.click('.recent .doc-row button');
+    await t.page.waitForFunction(() => window.__galley?.visual.doc?.body?.querySelector('table'));
+  },
+};
+
+async function run(name) {
+  const browser = await pw[name].launch(); let failed = 0;
+  await Promise.all(Object.entries(tests).map(async ([title, fn]) => {
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(); page.setDefaultTimeout(8000);
+    const errors = []; page.on('pageerror', (e) => { if (!/ResizeObserver/.test(e.message)) errors.push(e.stack || e.message); });
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+    const point = (sel, a, b) => page.evaluate(([sel, a, b]) => { const v = window.__galley.visual, e = v.doc.querySelector(sel); v.selected = null; v.focus(); v.sel.setBaseAndExtent(...v.pointAt(e, a), ...v.pointAt(e, b)); v.updateCurrent(); }, [sel, a, b]);
+    const box = async (sel) => { const l = t.canvas().locator(sel).first(); await l.scrollIntoViewIfNeeded(); return l.boundingBox(); };
+    const t = {
+      page, canvas: () => page.frameLocator('.canvas'),
+      async open(html) { await page.goto(url); await page.fill('.sheet textarea', html); await page.click('text=Edit this HTML'); await page.waitForFunction(() => window.__galley?.visual.ranges.size && window.__galley.visual.frame.style.visibility === ''); },
+      src: () => page.evaluate(() => { window.__galley.visual.flush(); return window.__galley.app.doc.source; }),
+      caret: (s, n) => point(s, n, n), select: point, type: (s) => page.keyboard.type(s), key: (k) => page.keyboard.press(k.replace('Mod', mod)),
+      async hover(sel) { const b = await box(sel); await page.mouse.move(b.x + 6, b.y + Math.min(6, b.height / 2)); await page.mouse.move(b.x + 8, b.y + Math.min(8, b.height / 2)); await page.waitForTimeout(80); },
+      async drag(from, to, fx, fy) { await t.hover(from); const g = await page.locator('.grab').boundingBox(), b = await box(to); await page.mouse.move(g.x + 8, g.y + 8); await page.mouse.down(); await page.mouse.move(g.x + 30, g.y + 30, { steps: 3 }); await page.mouse.move(b.x + b.width * fx, b.y + b.height * fy, { steps: 6 }); await page.mouse.up(); await page.waitForTimeout(60); },
+      paste: (html) => page.evaluate((html) => { const v = window.__galley.visual; return v.paste({ clipboardData: { files: [], getData: (k) => k === 'text/html' ? html : '' }, preventDefault() {} }); }, html),
+    };
+    try { await fn(t); assert.deepEqual(errors, []); console.log(`ok   ${name}: ${title}`); } catch (e) { failed++; console.log(`FAIL ${name}: ${title}\n     ${String(e.message).slice(0, 1200)}\n${errors.join('\n').slice(0, 600)}`); }
+  }));
+  await browser.close(); return failed;
+}
+const picked = process.argv.slice(2);
+const failures = await Promise.all((picked.length ? picked : ['chromium', 'webkit', 'firefox']).map(run));
+server.close();
+process.exit(failures.some(Boolean) ? 1 : 0);

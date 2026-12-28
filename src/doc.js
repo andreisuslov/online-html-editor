@@ -1,0 +1,251 @@
+// Source-preserving HTML document model.
+//
+// parse5 tells us where each node came from. We build the live DOM from that tree and remember the
+// original text of every tag and text run. When serializing, anything the user has not changed is
+// written back exactly as it was, so an edit to one paragraph only changes that paragraph.
+import { parse } from 'parse5';
+
+const HTML = 'http://www.w3.org/1999/xhtml';
+const VOID = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
+const RAW = new Set('script style xmp iframe noembed noframes noscript plaintext'.split(' '));
+const IMPLIED = new Set('html head body tbody tr colgroup'.split(' '));
+const BLOCKISH = new Set(('address article aside blockquote center dd details dialog div dl dt fieldset figcaption figure footer form ' +
+  'h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section summary table tbody td tfoot th thead tr ul video iframe').split(' '));
+const OPTIONAL_END = new Set('li p dt dd tr td th thead tbody tfoot option optgroup rt rp colgroup'.split(' '));
+const PRIVATE = 'data-galley-'; // attributes the editor adds for itself; never written out
+
+const records = new WeakMap(); // live node -> original source text
+const moved = new WeakSet();   // nodes that need fresh indentation
+const helpers = new WeakSet(); // text nodes holding a zero-width caret helper, which is never written out
+export const markHelper = (n) => helpers.add(n);
+export const markMoved = (n) => moved.add(n);
+export const isOriginal = (n) => records.has(n);
+
+const isWs = (s) => !/[^ \t\n\r\f]/.test(s);
+const escAttr = (s) => s.replace(/&/g, '&amp;').replace(/\u00a0/g, '&nbsp;').replace(/"/g, '&quot;');
+export const escText = (s) => s.replace(/&/g, '&amp;').replace(/\u00a0/g, '&nbsp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const attrsOf = (el) => [...el.attributes].filter((a) => !a.name.startsWith(PRIVATE));
+const signature = (el) => JSON.stringify(attrsOf(el).map((a) => [a.name, a.value]));
+
+export function parseSource(source) {
+  const tree = parse(source, { sourceCodeLocationInfo: true });
+  const html = tree.childNodes.find((n) => n.tagName === 'html');
+  const body = html.childNodes.find((n) => n.tagName === 'body');
+  if (!body) return { source, unsupported: true };
+
+  // Where the body's content begins and ends in the source.
+  let lastStart = 0, lastClose = 0, first = Infinity;
+  const scan = (parent, top) => {
+    for (const c of (parent.content || parent).childNodes) {
+      const l = c.sourceCodeLocation;
+      if (l) {
+        if (top) first = Math.min(first, l.startOffset);
+        if (c.nodeName !== '#text' || !isWs(c.value)) lastStart = Math.max(lastStart, l.startOffset);
+        if (l.endTag) lastClose = Math.max(lastClose, l.endTag.endOffset);
+        if (c.nodeName === '#comment') lastClose = Math.max(lastClose, l.endOffset);
+      }
+      if (c.childNodes) scan(c, false);
+    }
+  };
+  scan(body, true);
+  const loc = body.sourceCodeLocation;
+  const start = loc?.startTag ? loc.startTag.endOffset : Math.min(first, source.length);
+  const from = Math.max(start, lastStart, lastClose);
+  let end = loc?.endTag?.startOffset ?? -1;
+  if (end < from) {
+    const at = source.slice(from).search(/<\/(body|html)\s*>/i);
+    end = at < 0 ? source.length : from + at;
+  }
+  return { source, body, prefix: source.slice(0, start), suffix: source.slice(end), end };
+}
+
+function setAttr(doc, el, a) {
+  if (a.namespace) return void el.setAttributeNS(a.namespace, a.prefix ? `${a.prefix}:${a.name}` : a.name, a.value);
+  try { el.setAttribute(a.name, a.value); } catch {
+    // Names such as @click are legal in source but rejected by some DOM implementations.
+    const t = doc.createElement('template');
+    t.innerHTML = `<i ${a.name}=""></i>`;
+    const made = t.content.firstChild?.attributes[0];
+    if (made) { const copy = made.cloneNode(); copy.value = a.value; el.setAttributeNode(copy); }
+  }
+}
+
+function makeElement(doc, n) {
+  if (n.namespaceURI !== HTML) return doc.createElementNS(n.namespaceURI, n.tagName);
+  try { return doc.createElement(n.tagName); } catch {
+    const t = doc.createElement('template');
+    t.innerHTML = `<${n.tagName}></${n.tagName}>`;
+    return t.content.firstChild || doc.createElement('span');
+  }
+}
+
+/** Remember what followed each element whose end tag was left out, so it can stay left out. */
+function noteSiblings(parent) {
+  for (const c of parent.childNodes) {
+    const rec = records.get(c);
+    if (rec?.open && !rec.close && OPTIONAL_END.has(c.localName)) rec.next = c.nextSibling;
+  }
+}
+
+export function buildBody({ source, end, body }, doc) {
+  const build = (n) => {
+    const l = n.sourceCodeLocation;
+    if (n.nodeName === '#text') {
+      if (l && l.startOffset >= end) return null;
+      let { value } = n;
+      let raw = l ? source.slice(l.startOffset, l.endOffset) : null;
+      if (l && l.endOffset > end) { // the run continues past </body>
+        raw = source.slice(l.startOffset, end);
+        value = isWs(raw) ? raw : value.trimEnd() + raw.slice(raw.trimEnd().length);
+      }
+      const t = doc.createTextNode(value);
+      if (raw !== null) records.set(t, { value, raw });
+      return t;
+    }
+    if (n.nodeName === '#comment') {
+      const c = doc.createComment(n.data);
+      if (l) records.set(c, { value: n.data, raw: source.slice(l.startOffset, l.endOffset) });
+      return c;
+    }
+    if (!n.tagName) return null;
+    const el = makeElement(doc, n);
+    for (const a of n.attrs) setAttr(doc, el, a);
+    const children = (n.content || n).childNodes;
+    const target = n.content && el.content ? el.content : el;
+    for (const c of children) { const b = build(c); if (b) target.append(b); }
+    noteSiblings(target);
+    if (l?.startTag) {
+      const after = l.startTag.endOffset;
+      let open = source.slice(l.startTag.startOffset, after);
+      if (open.toLowerCase().startsWith('<' + n.tagName.toLowerCase())) {
+        // The parser drops a newline right after <pre>; keep it.
+        if (/^(pre|textarea|listing)$/.test(n.tagName) && source[after] === '\n' && children[0]?.sourceCodeLocation?.startOffset !== after) open += '\n';
+        records.set(el, { open, sig: signature(el), close: l.endTag ? source.slice(l.endTag.startOffset, l.endTag.endOffset) : null });
+      }
+    } else if (!l && IMPLIED.has(n.tagName)) records.set(el, { implied: true });
+    return el;
+  };
+  const out = doc.createDocumentFragment();
+  for (const c of body.childNodes) { const b = build(c); if (b) out.append(b); }
+  noteSiblings(out);
+  return out;
+}
+
+/** Browsers type non-breaking spaces into editable text. Turn single ones back wherever a normal space looks the same. */
+function plainSpaces(node, run, at) {
+  if (run !== '\u00a0' || node.parentNode?.closest?.('pre,textarea')) return run;
+  const s = node.data, prev = node.previousSibling, next = node.nextSibling;
+  if (at === 0 && !(prev?.textContent && /\S$/.test(prev.textContent) && !BLOCKISH.has(prev.localName))) return run;
+  if (at === s.length - 1 && !(next?.textContent && /^\S/.test(next.textContent) && !BLOCKISH.has(next.localName))) return run;
+  return ' ';
+}
+
+const decoder = document.createElement('textarea');
+const decode = (s) => { decoder.innerHTML = s.replace(/^\n/, '\n\n'); return decoder.value; };
+/** Split source text into comparable units: whitespace runs, entities and characters. */
+function units(raw) {
+  return (raw.match(/(?:[ \t\n\r\f\u00a0]|&nbsp;)+|&#?\w+;?|[^]/g) || []).map((r) => {
+    if (/^(?:[ \t\n\r\f\u00a0]|&nbsp;)+$/.test(r)) { const v = r.replace(/&nbsp;/g, '\u00a0'); return { raw: r, space: v.length, hard: v.includes('\u00a0') }; }
+    return { raw: r, char: r.length > 1 ? decode(r) : r };
+  });
+}
+const sameUnit = (old, now) => old.space ? now.space && (now.space === old.space || (now.space === 1 && !old.hard)) : old.char === now.char;
+
+function textSource(node) {
+  const rec = records.get(node), raw = RAW.has(node.parentNode?.localName);
+  if (rec?.value === node.data) return rec.raw;
+  if (raw) return node.data;
+  const now = (node.data.match(/[ \t\n\r\f\u00a0]+|[^]/g) || []);
+  let at = 0;
+  const fresh = now.map((r) => {
+    const u = /[ \t\n\r\f\u00a0]/.test(r[0]) ? { raw: escText(plainSpaces(node, r, at)), space: r.length } : { raw: helpers.has(node) && r === '\u200b' ? '' : escText(r), char: r };
+    at += r.length;
+    return u;
+  });
+  if (!rec) return fresh.map((u) => u.raw).join('');
+  // Splice the edit into the original text, so entities and spacing around it stay as written.
+  const old = units(rec.raw), max = Math.min(old.length, fresh.length);
+  let a = 0, b = 0;
+  while (a < max && sameUnit(old[a], fresh[a])) a++;
+  while (b < max - a && sameUnit(old[old.length - 1 - b], fresh[fresh.length - 1 - b])) b++;
+  const join = (list) => list.map((u) => u.raw).join('');
+  return join(old.slice(0, a)) + join(fresh.slice(a, fresh.length - b)) + join(old.slice(old.length - b));
+}
+
+/** Overrides how a text node is written, without changing what is displayed. */
+export const setRaw = (node, raw) => records.set(node, { value: node.data, raw });
+
+function openTag(el) {
+  const attrs = attrsOf(el).filter((a) => a.value !== '' || !/^(style|class)$/.test(a.name))
+    .map((a) => ` ${a.name}` + (a.value === '' && !/^(alt|href|src|value)$/.test(a.name) ? '' : `="${escAttr(a.value)}"`));
+  return `<${el.namespaceURI === HTML ? el.localName : el.tagName}${attrs.join('')}>`;
+}
+
+function indentFor(node) {
+  if (!node.parentNode) return '\n';
+  for (const s of node.parentNode.childNodes) {
+    if (s.nodeType === 3 && isWs(s.data) && s.data.includes('\n') && s.nextSibling) return '\n' + s.data.slice(s.data.lastIndexOf('\n') + 1);
+  }
+  return node.parentNode.localName === 'body' ? '\n' : indentFor(node.parentNode) + '  ';
+}
+
+/** Returns the HTML and the source range of every live node. */
+export function serialize(root, prefix = '', suffix = '') {
+  const ranges = new Map();
+  const parts = [prefix];
+  let len = prefix.length;
+  const put = (s) => { parts.push(s); len += s.length; };
+  const walk = (node, inPre) => {
+    const rec = records.get(node);
+    if (node.nodeType === 8) return put(rec?.value === node.data ? rec.raw : `<!--${node.data}-->`);
+    if (node.nodeType !== 1 && node.nodeType !== 3) return;
+    const name = node.localName;
+    if (!inPre && BLOCKISH.has(name) && (!rec || moved.has(node)) && node.parentNode &&
+      (!node.previousSibling || node.previousSibling.nodeType === 1)) put(indentFor(node));
+    const at = len;
+    if (node.nodeType === 3) put(textSource(node));
+    else {
+      const implied = rec?.implied && !attrsOf(node).length;
+      const same = rec?.open && rec.sig === signature(node);
+      const children = (name === 'template' && node.content ? node.content : node).childNodes;
+      if (!implied) put(same ? rec.open : openTag(node));
+      const pre = inPre || name === 'pre' || name === 'textarea';
+      for (const c of children) walk(c, pre);
+      const foreign = node.namespaceURI !== HTML;
+      const noClose = foreign ? same && rec.open.endsWith('/>') && !children.length : VOID.has(name);
+      const omitted = rec?.next !== undefined && !moved.has(node) && node.nextSibling === rec.next && (!rec.next || records.has(rec.next));
+      if (!rec && !pre && BLOCKISH.has(node.lastChild?.localName)) put(indentFor(node));
+      if (!implied && !noClose && !omitted) put(rec?.close ?? `</${foreign ? node.tagName : name}>`);
+    }
+    ranges.set(node, [at, len]);
+  };
+  for (const c of root.childNodes) walk(c, false);
+  put(suffix);
+  return { html: parts.join(''), ranges };
+}
+
+/**
+ * Head markup for the editing canvas. Page scripts are blocked. The one exception is Tailwind's
+ * CDN build, because without it such pages have no CSS at all.
+ */
+export function canvasShell(prefix) {
+  const d = new DOMParser().parseFromString(prefix, 'text/html');
+  d.querySelectorAll('meta[http-equiv]').forEach((m) => { if (/refresh|content-security/i.test(m.httpEquiv)) m.remove(); });
+  const nonce = crypto.randomUUID().replaceAll('-', '');
+  const tw = /^https:\/\/(cdn\.tailwindcss\.com(\/|\?|$)|cdn\.jsdelivr\.net\/npm\/@tailwindcss\/browser)/;
+  const scripts = [...d.querySelectorAll('script')];
+  const tailwind = scripts.some((s) => tw.test(s.src));
+  for (const s of scripts) {
+    if (tailwind && (tw.test(s.src) || /^\s*tailwind\.config\s*=\s*\{/.test(s.textContent))) s.setAttribute('nonce', nonce);
+    else s.remove();
+  }
+  const csp = d.createElement('meta');
+  csp.httpEquiv = 'Content-Security-Policy';
+  csp.content = `script-src ${tailwind ? `'nonce-${nonce}' 'unsafe-eval'` : "'none'"}; object-src 'none'`;
+  d.head.prepend(csp);
+  d.body.replaceChildren();
+  const styled = tailwind || !!d.querySelector('style, link[rel~=stylesheet]');
+  const doctype = d.doctype || !/<(html|body|head)\b/i.test(prefix) ? '<!DOCTYPE html>' : '';
+  return { html: doctype + d.documentElement.outerHTML, styled };
+}

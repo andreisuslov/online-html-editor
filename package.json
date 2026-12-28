@@ -1,0 +1,31 @@
+{
+  "name": "galley",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A Notion-style visual editor for real HTML files",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --serve",
+    "test": "node build.mjs && node test/run.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@fontsource-variable/hanken-grotesk": "^6.0.1",
+    "@fontsource-variable/jetbrains-mono": "^6.0.1",
+    "@lezer/highlight": "^1.2.5",
+    "codemirror": "^6.0.2",
+    "esbuild": "^0.28.2",
+    "js-beautify": "^2.0.3",
+    "lucide": "^1.96.0",
+    "parse5": "^8.1.1",
+    "playwright": "^1.66.1"
+  }
+}
