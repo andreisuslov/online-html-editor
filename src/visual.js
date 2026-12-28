@@ -1,22 +1,23 @@
-import { parseSource, buildBody, serialize, prepareCanvas, maskNames, markMoved, markHelper, isOriginal } from './doc.js';
+import { parseSource, buildBody, serialize, prepareCanvas, maskNames, splitText, joinText, markMoved, markHelper, isOriginal } from './doc.js';
 import { h, icon, iconButton, menu, popover, closePopover, place, toast, pickFile, dialog, keys } from './ui.js';
 import { TYPES, INSERTS, COLORS, HIGHLIGHTS } from './blocks.js';
 import { cleanPasted, rename, unwrap } from './clean.js';
+import { FONTS, SIZES, firstFamily, hasFont, loadFont, loadSamples, lookUp, withFont, withoutUnused, pageFonts, setPageFont } from './fonts.js';
 import { codeEditor } from './code.js';
 
 const ATOM = /^(IMG|VIDEO|AUDIO|IFRAME|CANVAS|PICTURE|HR|EMBED|OBJECT)$/;
 const INLINE_BOX = /^(A|BUTTON|SPAN|LABEL|INPUT|SELECT|TEXTAREA|B|I|STRONG|EM|CODE|SMALL|TIME|METER|PROGRESS|svg)$/;
 const SPLITS = /^(P|H[1-6]|LI|DT|DD)$/;
 const TURNABLE = /^(P|H[1-6]|LI|BLOCKQUOTE|PRE|DIV)$/;
-const CLIP = '<!--galley-->';
+const CLIP = '<!--html-editor-->';
 const CANVAS_CSS = `
   body { cursor: text; outline: none !important; min-height: 100vh; }
   body * { -webkit-user-select: text !important; user-select: text !important; }
   body *:focus { outline: none; }
   iframe, embed, object { pointer-events: none; }
   img, hr { cursor: default; }
-  [data-galley-empty] { position: relative; }
-  [data-galley-empty]::before { content: attr(data-galley-empty); position: absolute; opacity: .4; pointer-events: none; white-space: nowrap; font-style: normal; }
+  [data-htmled-empty] { position: relative; }
+  [data-htmled-empty]::before { content: attr(data-htmled-empty); position: absolute; opacity: .4; pointer-events: none; white-space: nowrap; font-style: normal; }
   ::selection { background: rgba(20, 119, 181, .28); }`;
 const READER_CSS = `
   body { max-width: 720px; margin: 0 auto; padding: 56px 32px 160px; box-sizing: border-box; font: 17px/1.6 -apple-system, "Segoe UI", Roboto, sans-serif; color: #17262e; background: #fff; }
@@ -73,7 +74,7 @@ export class Visual {
       if (turn !== this.load) { frame.remove(); return false; }
       const scroll = this.win?.scrollY || 0;
       const old = this.frame;
-      Object.assign(this, { frame, doc, body: shell.body, win: frame.contentWindow, prefix: parsed.prefix, styled: shell.styled, hover: null });
+      Object.assign(this, { frame, doc, body: shell.body, head: shell.head, win: frame.contentWindow, prefix: parsed.prefix, styled: shell.styled, hover: null });
       this.fill(parsed);
       this.applySheets();
       this.body.contentEditable = 'true';
@@ -139,7 +140,7 @@ export class Visual {
       const n = rename(e, tag);
       if (e.nodeName === 'FONT') { n.style.color = e.color; n.removeAttribute('color'); }
     }
-    this.body.normalize();
+    joinText(this.body);
     if (stale.length) this.restore(at);
     this.body.querySelectorAll('*').forEach((e) => this.known.add(e));
   }
@@ -168,9 +169,9 @@ export class Visual {
     };
     try { this.sel.setBaseAndExtent(...find(s.a), ...find(s.b)); } catch { /* the target is gone */ }
   }
-  pointAt(root, chars) {
+  pointAt(root, chars, start = false) { // `start` prefers the beginning of the next text over the end of the previous
     const w = this.doc.createTreeWalker(root, 4); let last = null;
-    while (w.nextNode()) { last = w.currentNode; if (chars <= last.length) return [last, chars]; chars -= last.length; }
+    while (w.nextNode()) { last = w.currentNode; if (start ? chars < last.length : chars <= last.length) return [last, chars]; chars -= last.length; }
     if (last) return [last, last.length];
     const br = root.querySelector?.('br');
     return br ? [br.parentNode, [...br.parentNode.childNodes].indexOf(br)] : [root, 0];
@@ -229,9 +230,9 @@ export class Visual {
   }
   updateCurrent() {
     const cur = this.doc ? this.current : null;
-    this.body?.querySelectorAll('[data-galley-empty]').forEach((e) => e.removeAttribute('data-galley-empty'));
+    this.body?.querySelectorAll('[data-htmled-empty]').forEach((e) => e.removeAttribute('data-htmled-empty'));
     if (cur && !this.selected && this.range?.collapsed && this.isEmpty(cur) && /^(P|H[1-6]|LI|DIV|BLOCKQUOTE)$/.test(cur.nodeName) && this.isLeaf(cur)) {
-      cur.setAttribute('data-galley-empty', /^H/.test(cur.nodeName) ? `Heading ${cur.nodeName[1]}` : cur.nodeName === 'P' ? 'Write, or press / for blocks' : '');
+      cur.setAttribute('data-htmled-empty', /^H/.test(cur.nodeName) ? `Heading ${cur.nodeName[1]}` : cur.nodeName === 'P' ? 'Write, or press / for blocks' : '');
     }
     this.hooks.current(cur);
   }
@@ -258,7 +259,7 @@ export class Visual {
   }
   duplicate(e) {
     const c = e.cloneNode(true);
-    [c, ...c.querySelectorAll('[id],[data-galley-id]')].forEach((x) => { x.removeAttribute('id'); x.removeAttribute('data-galley-id'); });
+    [c, ...c.querySelectorAll('[id],[data-htmled-id]')].forEach((x) => { x.removeAttribute('id'); x.removeAttribute('data-htmled-id'); });
     this.after(e, c); this.select(c); this.commit();
   }
   removeBlock(e) {
@@ -436,6 +437,83 @@ export class Visual {
       recent.length ? rowOf('Your recent colors', 'color', recent) : null), anchor, { keepFocus: true });
   }
 
+  // ---------- fonts and sizes ----------
+  leaves(e) { return this.isLeaf(e) ? [e] : [...e.querySelectorAll('*')].filter((x) => this.isBlock(x) && this.isLeaf(x) && !ATOM.test(x.nodeName) && x.textContent.trim()); }
+  /** Set or clear one text style on the selected block, or on the selected words. */
+  setText(prop, value, target = null) {
+    const clear = (e) => { if (e.style?.[prop]) { e.style[prop] = ''; if (!e.getAttribute('style')) { e.removeAttribute('style'); if (e.nodeName === 'SPAN' && !e.attributes.length) unwrap(e); } } };
+    const whole = (b) => { b.querySelectorAll('[style]').forEach(clear); clear(b); if (value) b.style[prop] = value; };
+    if (target) { this.leaves(target).forEach(whole); return this.commit(); }
+    const r = this.range; if (!r) return;
+    if (r.collapsed) { const b = this.caretBlock(); if (b) whole(b); return this.commit(); }
+    const at = this.capture(), clip = (n) => { // the selected part of a node
+      const x = this.doc.createRange(); x.selectNodeContents(n);
+      if (r.compareBoundaryPoints(0, x) > 0) x.setStart(r.startContainer, r.startOffset);
+      if (r.compareBoundaryPoints(2, x) < 0) x.setEnd(r.endContainer, r.endOffset);
+      return x;
+    };
+    const full = this.blocksInRange().filter((b) => b.nodeName !== 'TABLE' && b.textContent.trim() && clip(b).toString().trim() === b.textContent.trim());
+    const w = this.doc.createTreeWalker(this.body, 4), parts = [];
+    while (w.nextNode()) {
+      const n = w.currentNode;
+      if (!r.intersectsNode(n) || full.some((b) => b.contains(n)) || n.parentElement.closest('script,style,svg')) continue;
+      const x = clip(n); if (x.toString().trim()) parts.push([n, x.startOffset, x.endOffset]);
+    }
+    full.forEach(whole);
+    for (let [n, a, b] of parts) {
+      if (!value) { for (let e = n.parentElement; e && !this.isBlock(e) && e !== this.body;) { const up = e.parentElement; clear(e); e = up; } continue; }
+      if (b < n.length) splitText(n, b);
+      if (a) n = splitText(n, a);
+      const p = n.parentElement;
+      if (p.nodeName === 'SPAN' && p.childNodes.length === 1) p.style[prop] = value;
+      else { const span = this.doc.createElement('span'); span.style[prop] = value; n.replaceWith(span); span.append(n); }
+    }
+    this.sel.setBaseAndExtent(...this.pointAt(this.body, at.a.chars, true), ...this.pointAt(this.body, at.b.chars));
+    this.commit(); this.showBubble();
+  }
+  setFont(font, target) {
+    if (font?.google && !hasFont(this.prefix, font.name)) { loadFont(this.doc, this.head, font.name); this.prefix = withFont(this.prefix, font); }
+    this.setText('fontFamily', font?.stack || '', target);
+    const lean = withoutUnused(this.prefix, serialize(this.body).html + this.suffix);
+    if (lean !== this.prefix) { this.prefix = lean; this.commit(); }
+  }
+  fontAt(e) { return e ? firstFamily(this.win.getComputedStyle(e).fontFamily) : ''; }
+  textElement() { const n = this.range?.startContainer; return this.selected || (n?.nodeType === 3 ? n.parentElement : n); }
+  /** A searchable list of fonts. `pick` receives a font, or null for the page's default. */
+  fontList(rect, current, pick) {
+    loadSamples();
+    const used = new Map();
+    for (const e of [...this.body.querySelectorAll('h1,h2,h3,p,li,a,button,td,span')].slice(0, 400)) { const { fontFamily } = this.win.getComputedStyle(e); if (!used.has(firstFamily(fontFamily))) used.set(firstFamily(fontFamily), fontFamily); }
+    const listed = new Set(FONTS.map((f) => f.name));
+    const item = (f, group) => ({ label: f.name, group, style: `font-family: ${f.stack}`, checked: f.name === current, run: () => pick(f) });
+    menu([{ label: 'Default font', icon: 'clear', words: 'reset remove', run: () => pick(null) },
+      ...[...used].filter(([n]) => n && !listed.has(n)).map(([name, stack]) => item({ name, stack }, 'In this page')), ...FONTS.map((f) => item(f, f.group))],
+    rect, { filter: true, placeholder: 'Search, or type any Google Font', onclose: () => this.focus(),
+      fallback: (typed) => typed.length > 1 && { label: `Find “${typed}” on Google Fonts`, icon: 'find', run: async () => {
+        let f; try { f = await lookUp(typed); } catch { return toast('Google Fonts could not be loaded. Check your connection.'); }
+        if (f) pick(f); else toast(`Google Fonts has no font called “${typed}”`);
+      } } });
+  }
+  fontMenu(rect, target = this.selected, done) {
+    const saved = this.capture(); this.bubble.hidden = true;
+    this.fontList(rect, this.fontAt(target || this.textElement()), (f) => { this.focus(); if (!target) this.restore(saved); this.setFont(f, target); if (target?.isConnected) this.select(target); done?.(); });
+  }
+  sizeMenu(rect, target = this.selected) {
+    const saved = this.capture(), now = Math.round(parseFloat(this.win.getComputedStyle(target || this.textElement()).fontSize));
+    const put = (v) => { this.focus(); if (!target) this.restore(saved); this.setText('fontSize', v, target); if (target?.isConnected) this.select(target); };
+    this.bubble.hidden = true;
+    menu([{ label: 'Default size', icon: 'clear', run: () => put('') }, ...SIZES.map((n) => ({ label: `${n} px`, checked: n === now, run: () => put(`${n}px`) }))], rect, { filter: true, placeholder: 'Pick or type a size', onclose: () => this.focus(),
+      fallback: (t) => /^\d{1,3}(\.\d+)?(px|em|rem|%)?$/.test(t) && !SIZES.includes(+t) && { label: `Use ${/\d$/.test(t) ? t + ' px' : t}`, icon: 'size', run: () => put(/\d$/.test(t) ? t + 'px' : t) } });
+  }
+  pageFontMenu(rect) {
+    this.flush();
+    const now = pageFonts(this.prefix), row = (which, label, ic) => ({ label, icon: ic, hint: now[which] ? firstFamily(now[which]) : 'Default', run: () => this.fontList(rect, now[which] && firstFamily(now[which]), (f) => {
+      const { html } = serialize(this.body), next = withoutUnused(setPageFont(this.prefix, which, f), html + this.suffix);
+      this.hooks.replace(serialize(this.body, next, this.suffix).html);
+    }) });
+    menu([row('text', 'Page text font', 'font'), row('headings', 'Page headings font', 'h1')], rect);
+  }
+
   // ---------- floating toolbar ----------
   showBubble() {
     const r = this.range;
@@ -445,6 +523,8 @@ export class Visual {
     const b = (name, label, run, active) => iconButton(name, label, run, { 'aria-pressed': String(!!active) });
     this.bubble.replaceChildren(
       block && TURNABLE.test(block.nodeName) && h('button', { type: 'button', class: 'bubble-type', title: 'Turn into', onclick: (e) => this.typeMenu(e.currentTarget.getBoundingClientRect()) }, type?.label || 'Block', icon('down2', 14)) || '',
+      h('button', { type: 'button', class: 'bubble-type bubble-font', title: 'Font', 'aria-label': 'Font', onclick: (e) => this.fontMenu(e.currentTarget.getBoundingClientRect()) }, h('span', {}, this.fontAt(this.textElement())), icon('down2', 14)),
+      h('button', { type: 'button', class: 'bubble-type', title: 'Text size', 'aria-label': 'Text size', onclick: (e) => this.sizeMenu(e.currentTarget.getBoundingClientRect()) }, String(Math.round(parseFloat(this.win.getComputedStyle(this.textElement()).fontSize))), icon('down2', 14)),
       b('bold', `Bold ${keys('Mod+B')}`, () => this.format('bold'), on('bold')), b('italic', `Italic ${keys('Mod+I')}`, () => this.format('italic'), on('italic')),
       b('underline', `Underline ${keys('Mod+U')}`, () => this.format('underline'), on('underline')), b('strike', 'Strikethrough', () => this.format('strikeThrough'), on('strikeThrough')),
       b('code', `Code ${keys('Mod+E')}`, () => this.inlineCode()), b('link', `Link ${keys('Mod+K')}`, () => this.linkPopover(), this.linkAtCaret()),
@@ -484,6 +564,7 @@ export class Visual {
       ...(e.nodeName === 'TABLE' ? [
         ...(cell ? [t('Insert row above', 'row-before', 'up'), t('Insert row below', 'row-after', 'down'), t('Insert column left', 'col-before', 'left'), t('Insert column right', 'col-after', 'right'), t('Delete row', 'row-del', 'trash', { danger: true }), t('Delete column', 'col-del', 'trash', { danger: true })]
           : [t('Add row', 'row-end', 'plus'), t('Add column', 'col-end', 'plus')]), t('Header row', 'header', 'table')] : []),
+      ...(e.textContent.trim() ? [{ label: 'Font', icon: 'font', words: 'typeface family', run: () => this.fontMenu(rect, e) }, { label: 'Text size', icon: 'size', words: 'font size', run: () => this.sizeMenu(rect, e) }] : []),
       { label: 'Color', icon: 'color', run: () => this.colorPopover(rect) },
       { label: 'Style and attributes', icon: 'style', words: 'inspect css class id padding', run: () => this.hooks.inspect() },
       { label: 'Edit HTML', icon: 'html', words: 'source code', run: () => this.editHTML(e) },
@@ -645,10 +726,11 @@ export class Visual {
     }
     const heading = /^H/.test(b.nodeName), todo = this.typeOf(b) === 'todo';
     if (heading && !this.before(b) && !this.atEnd(b)) { const p = this.make('p'); b.before(p); markMoved(p); markMoved(b); return this.commit(); }
+    if (r.startContainer.nodeType === 3 && r.startOffset && r.startOffset < r.startContainer.length) splitText(r.startContainer, r.startOffset);
     const tail = this.doc.createRange(); tail.selectNodeContents(b); tail.setStart(r.startContainer, r.startOffset);
     const isHeadEnd = heading && this.atEnd(b);
     const n = isHeadEnd ? this.doc.createElement('p') : b.cloneNode(false);
-    n.removeAttribute('id'); n.removeAttribute('data-galley-empty');
+    n.removeAttribute('id'); n.removeAttribute('data-htmled-empty');
     n.append(tail.extractContents());
     for (const x of [b, n]) {
       x.querySelectorAll('strong,em,b,i,u,s,a,span,code').forEach((i) => { if (!i.textContent && !i.children.length && !(x === b && isOriginal(i))) i.remove(); });
@@ -795,7 +877,7 @@ export class Visual {
     if (/^delete/.test(e.inputType || '')) { // browsers add styled spans when they join blocks
       const at = this.capture();
       const junk = [...this.body.querySelectorAll('span[style],font')].filter((s) => !this.known.has(s) && !isOriginal(s));
-      junk.forEach(unwrap); if (junk.length) { this.body.normalize(); }
+      junk.forEach(unwrap); if (junk.length) { joinText(this.body); }
       if (junk.length && at) { try { this.sel.collapse(...this.pointAt(this.body, at.a.chars)); } catch { /* nothing left to select */ } }
     }
     if (!this.body.firstElementChild && !this.body.textContent.trim()) { this.body.replaceChildren(this.make('p')); this.caret(this.body.firstChild); }
@@ -925,7 +1007,7 @@ export class Visual {
     // Built in an inert document: page content must never become live in the editor's own document.
     const inert = document.implementation.createHTMLDocument(''), d = inert.createElement('div');
     d.append(inert.importNode(r.cloneContents(), true));
-    d.querySelectorAll('*').forEach((x) => { for (const a of [...x.attributes]) if (/^on|^data-galley-/i.test(a.name)) x.removeAttribute(a.name); });
+    d.querySelectorAll('*').forEach((x) => { for (const a of [...x.attributes]) if (/^on|^data-htmled-/i.test(a.name)) x.removeAttribute(a.name); });
     e.clipboardData.setData('text/html', CLIP + d.innerHTML); e.clipboardData.setData('text/plain', this.sel.toString());
     return true;
   }

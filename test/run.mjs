@@ -53,7 +53,7 @@ const tests = {
     for (const s of ['<h1>Fragment</h1>\n<p>No <b>head</b></p>', '<p>a<p>b<p>c', '<div><p>unclosed\n</body>\n</html>', 'just text', '<table><tr><td>x</table>', '<body><p>é&hellip;😀</p></body>\n<!-- end -->\n', '<title>x</title><p>y', '<ul><li>a<ul><li>b</ul></ul>',
       '<template><p>t</p></template><p>z</p>', '<textarea>\n\nx</textarea><p>q</p>', '<x-card foo><o:p>hi</o:p></x-card>', '<select><option>a<option selected>b</select>']) {
       await t.open(s);
-      const added = await t.page.evaluate(async () => { const { visual: v, app } = window.__galley; const m = v.doc.createComment('M'); v.body.append(m); v.commit(); const out = app.doc.source; m.remove(); v.commit(); return [out, app.doc.source]; });
+      const added = await t.page.evaluate(async () => { const { visual: v, app } = window.__editor; const m = v.doc.createComment('M'); v.body.append(m); v.commit(); const out = app.doc.source; m.remove(); v.commit(); return [out, app.doc.source]; });
       assert.ok(added[0].includes('<!--M-->'), s);
       const norm = (x) => t.page.evaluate((h) => { const d = new DOMParser().parseFromString(h, 'text/html'); return d.body.innerHTML.replace(/\s+/g, ' ').trim() + d.title; }, x);
       assert.equal(await norm(added[1]), await norm(s), s);
@@ -80,6 +80,10 @@ const tests = {
     await t.key('Backspace');
     assert.match(await t.src(), /<p class="x">Hello world<\/p>\n<p>Next<\/p>/);
     assert.ok(!/<span/.test(await t.src()));
+  },
+  async 'splitting text keeps entities on both sides'(t) {
+    await t.open(wrap('<p>a &mdash; b   c &copy; d</p>')); await t.caret('p', 5); await t.key('Enter');
+    assert.ok((await t.src()).includes('<p>a &mdash; b</p>\n<p>   c &copy; d</p>'), await t.src());
   },
   async 'slash menu inserts blocks'(t) {
     await t.open(wrap('<p>Hello</p>'));
@@ -127,26 +131,26 @@ const tests = {
   async 'code and visual stay in sync'(t) {
     await t.open(wrap('<p>One</p>')); await t.page.click('[data-mode=split]');
     await t.page.click('.cm-content'); await t.page.keyboard.press('ControlOrMeta+a'); await t.page.keyboard.insertText('<p>Fresh <b>start</b></p>');
-    await t.page.waitForFunction(() => window.__galley.visual.body.textContent.includes('Fresh start'));
+    await t.page.waitForFunction(() => window.__editor.visual.body.textContent.includes('Fresh start'));
     await t.caret('p', 5); await t.type('er');
     assert.equal(await t.src(), '<p>Fresher <b>start</b></p>');
-    assert.equal(await t.page.evaluate(() => window.__galley.code.value), '<p>Fresher <b>start</b></p>');
+    assert.equal(await t.page.evaluate(() => window.__editor.code.value), '<p>Fresher <b>start</b></p>');
   },
   async 'page code never runs in the editor'(t) {
     await t.page.route('https://cdn.tailwindcss.com/**', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.tailwind = {}; window.TW = 1;' }));
     const cfg = (c) => `<html><head><script src="https://cdn.tailwindcss.com"></script><script>tailwind.config = ${c}</script></head><body>
 <meta http-equiv="refresh" content="0;url=/icon.svg"><p>Hi <img src=nope.png onerror="top.HACKED=1"> there</p><a href="javascript:top.HACKED=1">x</a></body></html>`;
-    const state = () => t.page.evaluate(() => { const w = window.__galley.visual.win; return [window.HACKED, w.TW, JSON.stringify(w.tailwind?.config), w.location.href]; });
+    const state = () => t.page.evaluate(() => { const w = window.__editor.visual.win; return [window.HACKED, w.TW, JSON.stringify(w.tailwind?.config), w.location.href]; });
     const good = cfg("{ theme: { extend: { colors: { 'brand': '#f00', }, }, }, /* note */ }");
     await t.open(good);
     let s = await state(); assert.equal(s[1], 1); assert.equal(s[2], '{"theme":{"extend":{"colors":{"brand":"#f00"}}}}');
-    const copied = await t.page.evaluate(() => { const v = window.__galley.visual, out = {}; v.sel.selectAllChildren(v.doc.querySelector('p')); v.copy({ preventDefault() {}, clipboardData: { setData: (k, x) => { out[k] = x; } } }); return out['text/html']; });
+    const copied = await t.page.evaluate(() => { const v = window.__editor.visual, out = {}; v.sel.selectAllChildren(v.doc.querySelector('p')); v.copy({ preventDefault() {}, clipboardData: { setData: (k, x) => { out[k] = x; } } }); return out['text/html']; });
     assert.match(copied, /<img/); assert.ok(!/onerror/.test(copied));
     await t.page.waitForTimeout(500); s = await state(); assert.equal(s[0], undefined); assert.ok(!s[3].includes('icon.svg'));
     await t.caret('p', 2); await t.type('!'); assert.equal(await t.src(), good.replace('<p>Hi', '<p>Hi!'));
     const hidden = '<html><head><noscript><link title="&lt;/noscript&gt;&lt;meta http-equiv=refresh content=0;url=/icon.svg&gt;"></noscript><style>p{color:red}</style></head><body><p>Hi</p></body></html>';
     await t.open(hidden); await t.page.waitForTimeout(500); assert.ok(!(await state())[3].includes('icon.svg'), 'hidden redirect fired');
-    assert.equal(await t.page.evaluate(() => window.__galley.visual.doc.querySelectorAll('meta[http-equiv=refresh]').length), 0, 'hidden redirect present');
+    assert.equal(await t.page.evaluate(() => window.__editor.visual.doc.querySelectorAll('meta[http-equiv=refresh]').length), 0, 'hidden redirect present');
     await t.caret('p', 2); await t.type('!'); assert.equal(await t.src(), hidden.replace('Hi', 'Hi!'));
     const root = '<html onclick="top.HACKED=1" onmousemove="top.HACKED=1"><head onclick="top.HACKED=1"><title>t</title></head><body onclick="top.HACKED=1" onkeydown="top.HACKED=1"><p onclick="top.HACKED=1">Hi</p></body></html>';
     await t.open(root); await t.canvas().locator('p').click(); await t.caret('p', 2); await t.type('!');
@@ -157,9 +161,36 @@ const tests = {
     const evil = '<html onclick="top.HACKED=1"><head><noscript><img name=head><img name=documentElement></noscript><title>t</title></head>\n<body><p>Hi</p><img name=body onerror="top.HACKED=1" src=no.png><img name=createElement><img name=getSelection>\n<form name=querySelectorAll><input name=attributes><input name=childNodes><input name=id><input id=parentNode><input name=email></form></body></html>';
     await t.open(evil); await t.canvas().locator('p').click(); await t.caret('p', 2); await t.key('Mod+b'); await t.type('!');
     assert.equal((await state())[0], undefined, 'shadowed name let code run'); assert.equal(await t.src(), evil.replace('Hi', 'Hi<strong>!</strong>'));
-    await t.page.evaluate(() => { const v = window.__galley.visual; v.duplicate(v.body.querySelector('form')); });
+    await t.page.evaluate(() => { const v = window.__editor.visual; v.duplicate(v.body.querySelector('form')); });
     assert.match(await t.src(), /<form name="querySelectorAll"><input name="attributes"><input name="childNodes"><input name="id"><input><input name="email"><\/form>/);
     for (const bad of ['{}; top.HACKED = 1', '{ a: (top.HACKED = 1) }', '{ a: `${top.HACKED = 1}` }']) { await t.open(cfg(bad)); await t.page.waitForTimeout(100); s = await state(); assert.equal(s[0], undefined, bad); assert.equal(s[2], undefined, bad); }
+  },
+  async 'fonts for words, blocks and the whole page'(t) {
+    const { page } = t;
+    await page.route('https://fonts.googleapis.com/**', (r) => r.fulfill({ status: /Nope/i.test(r.request().url()) ? 400 : 200, contentType: 'text/css', headers: { 'access-control-allow-origin': '*' }, body: /comic/i.test(r.request().url()) ? "@font-face { font-family: 'Comic Neue'; src: local(x) }" : '' }));
+    const s0 = wrap('<h1 class="a">Title</h1>\n<p>Hello &mdash; world</p>\n<div class="c"><p>In</p></div>').replace('</style>', '</style>\n<style>.a{font-family:Impact}</style>\n');
+    const link = (n) => `<link rel="stylesheet" href="https://fonts.googleapis.com/css?family=${n}:400,400i,700,700i&amp;display=swap">`;
+    const pick = async (name) => { await page.fill('.menu-filter', name); await page.keyboard.press('Enter'); await page.waitForTimeout(120); };
+    const fam = (sel) => page.evaluate((x) => { const v = window.__editor.visual; return v.fontAt(v.body.querySelector(x)); }, sel);
+    await t.open(s0);
+    await t.select('p', 0, 5); await page.click('.bubble [aria-label=Font]'); await pick('Open Sans');
+    let s = await t.src(); assert.match(s, /<p><span style=['"]font-family: "?Open Sans"?, sans-serif;?['"]>Hello<\/span> &mdash; world<\/p>/);
+    assert.ok(s.includes(link('Open+Sans') + '\n</head>'), s); assert.equal(await page.evaluate(() => window.__editor.visual.sel.toString()), 'Hello');
+    await page.click('.bubble [aria-label=Font]'); await pick('Lora'); s = await t.src(); // unused link goes, span is reused
+    assert.ok(s.includes(link('Lora')) && !s.includes('Open') && (s.match(/<span/g) || []).length === 1, s);
+    await page.click('.bubble [aria-label="Text size"]'); await pick('22'); assert.match(await t.src(), /<span style="font-family: Lora, serif; font-size: 22px;?">Hello/);
+    await page.click('.bubble [aria-label=Font]'); await pick('Default font'); await page.click('.bubble [aria-label="Text size"]'); await pick('Default size');
+    assert.equal(await t.src(), s0, 'back to the default leaves no trace');
+    await t.select('p', 0, 13); await page.click('.bubble [aria-label=Font]'); await pick('Georgia'); assert.match(await t.src(), /<p style="font-family: Georgia, serif;?">Hello &mdash; world<\/p>/);
+    await page.click('[aria-label="Page fonts"]'); await page.click('.menu-item:has-text("headings")'); await pick('Oswald');
+    await page.waitForFunction(() => window.__editor.visual.prefix.includes('Oswald') && window.__editor.visual.frame.style.visibility === '');
+    await page.click('[aria-label="Page fonts"]'); await page.click('.menu-item:has-text("Page text")'); await pick('Verdana'); await page.waitForTimeout(300);
+    assert.deepEqual([await fam('h1'), await fam('.c p'), await fam('p')], ['Oswald', 'Verdana', 'Georgia']);
+    await t.key('Mod+z'); await page.waitForTimeout(300); assert.notEqual(await fam('.c p'), 'Verdana'); assert.equal(await fam('h1'), 'Oswald');
+    await t.hover('.c'); await t.hover('.c p'); await page.click('.grab'); await page.click('.menu-item:has-text("Font")'); await page.fill('.menu-filter', 'nope xyz'); await page.keyboard.press('Enter'); await page.waitForSelector('.toast:has-text("no font called")');
+    await page.click('.grab'); await page.click('.menu-item:has-text("Font")'); await pick('comic neue'); await page.waitForTimeout(200); assert.equal(await fam('.c p'), 'Comic Neue');
+    await t.open('<p>Bare</p>'); await t.select('p', 0, 4); await page.click('.bubble [aria-label=Font]'); await pick('Inter');
+    assert.match(await t.src(), new RegExp(`^${link('Inter').replace(/[?+.]/g, '\\$&')}\n<p style="font-family: Inter, sans-serif;?">Bare</p>$`));
   },
   async 'tools: replace, clean, format, table, preview, drafts'(t) {
     await t.open(wrap('<p style="color:red">foo <span>bar</span> foo</p>\n<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>'));
@@ -173,7 +204,7 @@ const tests = {
     await t.page.click('[aria-label=Tools]'); await t.page.click('.menu-item:has-text("Format code")'); assert.match(await t.src(), /\n +<tr>/);
     await t.page.click('[data-mode=preview]'); assert.ok(await t.page.locator('.preview iframe').isVisible());
     await t.page.waitForTimeout(600); await t.page.reload(); await t.page.click('.recent .doc-row button');
-    await t.page.waitForFunction(() => window.__galley?.visual.doc?.body?.querySelector('table'));
+    await t.page.waitForFunction(() => window.__editor?.visual.doc?.body?.querySelector('table'));
   },
 };
 
@@ -207,16 +238,16 @@ async function run(name) {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(); page.setDefaultTimeout(8000);
     const errors = []; page.on('pageerror', (e) => { if (!/ResizeObserver/.test(e.message)) errors.push(e.stack || e.message); });
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
-    const point = (sel, a, b) => page.evaluate(([sel, a, b]) => { const v = window.__galley.visual, e = v.doc.querySelector(sel); v.selected = null; v.focus(); v.sel.setBaseAndExtent(...v.pointAt(e, a), ...v.pointAt(e, b)); v.updateCurrent(); }, [sel, a, b]);
+    const point = (sel, a, b) => page.evaluate(([sel, a, b]) => { const v = window.__editor.visual, e = v.doc.querySelector(sel); v.selected = null; v.focus(); v.sel.setBaseAndExtent(...v.pointAt(e, a), ...v.pointAt(e, b)); v.updateCurrent(); }, [sel, a, b]);
     const box = async (sel) => { const l = t.canvas().locator(sel).first(); await l.scrollIntoViewIfNeeded(); return l.boundingBox(); };
     const t = {
       page, canvas: () => page.frameLocator('.canvas'),
-      async open(html) { await page.goto(url); await page.fill('.sheet textarea', html); await page.click('text=Edit this HTML'); await page.waitForFunction(() => window.__galley?.visual.ranges.size && window.__galley.visual.frame.style.visibility === ''); },
-      src: () => page.evaluate(() => { window.__galley.visual.flush(); return window.__galley.app.doc.source; }),
+      async open(html) { await page.goto(url); await page.fill('.sheet textarea', html); await page.click('text=Edit this HTML'); await page.waitForFunction(() => window.__editor?.visual.ranges.size && window.__editor.visual.frame.style.visibility === ''); },
+      src: () => page.evaluate(() => { window.__editor.visual.flush(); return window.__editor.app.doc.source; }),
       caret: (s, n) => point(s, n, n), select: point, type: (s) => page.keyboard.type(s), key: (k) => page.keyboard.press(k.replace('Mod', mod)),
       async hover(sel) { const b = await box(sel); await page.mouse.move(b.x + 6, b.y + Math.min(6, b.height / 2)); await page.mouse.move(b.x + 8, b.y + Math.min(8, b.height / 2)); await page.waitForTimeout(80); },
       async drag(from, to, fx, fy) { await t.hover(from); const g = await page.locator('.grab').boundingBox(), b = await box(to); await page.mouse.move(g.x + 8, g.y + 8); await page.mouse.down(); await page.mouse.move(g.x + 30, g.y + 30, { steps: 3 }); await page.mouse.move(b.x + b.width * fx, b.y + b.height * fy, { steps: 6 }); await page.mouse.up(); await page.waitForTimeout(60); },
-      paste: (html) => page.evaluate((html) => { const v = window.__galley.visual; return v.paste({ clipboardData: { files: [], getData: (k) => k === 'text/html' ? html : '' }, preventDefault() {} }); }, html),
+      paste: (html) => page.evaluate((html) => { const v = window.__editor.visual; return v.paste({ clipboardData: { files: [], getData: (k) => k === 'text/html' ? html : '' }, preventDefault() {} }); }, html),
     };
     try { await fn(t); assert.deepEqual(errors, []); console.log(`ok   ${name}: ${title}`); } catch (e) { failed++; console.log(`FAIL ${name}: ${title}\n     ${String(e.message).slice(0, 1200)}\n${errors.join('\n').slice(0, 600)}`); }
   }));

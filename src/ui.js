@@ -24,7 +24,7 @@ const ICONS = {
   clear: L.RemoveFormatting, undo: L.Undo2, redo: L.Redo2, sidebar: L.PanelLeft, desktop: L.Monitor, tablet: L.Tablet, phone: L.Smartphone,
   tools: L.Wrench, clean: L.Eraser, find: L.Search, format: L.WandSparkles, theme: L.SunMoon, more: L.Ellipsis, download: L.Download,
   save: L.Save, file: L.FileCode, folder: L.FolderOpen, newfile: L.FilePlus, close: L.X, eye: L.Eye, down2: L.ChevronDown, check: L.Check,
-  turn: L.RefreshCw, keyboard: L.Keyboard, replace: L.ImageUp,
+  turn: L.RefreshCw, keyboard: L.Keyboard, replace: L.ImageUp, font: L.CaseSensitive, size: L.ALargeSmall,
 };
 export function icon(name, size = 18) {
   const el = L.createElement(ICONS[name] || L.Square);
@@ -75,7 +75,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && current)
  * A filterable menu. Items: { label, icon, hint, group, words, danger, checked, run }.
  * `keyboard: 'external'` leaves focus where it is; the caller forwards keys to menu.key().
  */
-export function menu(items, rect, { filter = false, placeholder = 'Search', external = false, onclose, ...opts } = {}) {
+export function menu(items, rect, { filter = false, placeholder = 'Search', external = false, onclose, fallback, ...opts } = {}) {
   const list = h('div', { class: 'menu-list', role: 'menu' });
   let shown = [], index = 0;
   const input = filter && h('input', { class: 'menu-filter', placeholder, 'aria-label': placeholder, oninput: () => api.query(input.value) });
@@ -86,9 +86,10 @@ export function menu(items, rect, { filter = false, placeholder = 'Search', exte
   const pick = (item) => { closePopover(); item.run(); };
   const api = {
     query(q) {
-      q = q.trim().toLowerCase();
+      const typed = q.trim(); q = typed.toLowerCase();
       const hits = items.filter((i) => !q || i.label.toLowerCase().includes(q) || (i.words || '').includes(q));
       if (q) hits.sort((a, b) => b.label.toLowerCase().startsWith(q) - a.label.toLowerCase().startsWith(q));
+      if (q && fallback && !hits.some((i) => i.label.toLowerCase() === q)) { const extra = fallback(typed); if (extra) hits.push(extra); }
       list.replaceChildren(); shown = []; index = 0;
       let group;
       for (const item of hits) {
@@ -98,7 +99,7 @@ export function menu(items, rect, { filter = false, placeholder = 'Search', exte
           type: 'button', role: 'menuitem', class: 'menu-item' + (item.danger ? ' danger' : ''),
           onmousemove: () => { if (index !== i) { index = i; mark(); } }, onclick: () => pick(item),
         }, item.swatch ? h('span', { class: 'swatch', style: item.swatch }, 'A') : item.icon ? icon(item.icon) : h('span', { class: 'no-icon' }),
-        h('span', { class: 'menu-label' }, item.label), item.checked ? icon('check', 16) : item.hint && h('kbd', {}, item.hint));
+        h('span', { class: 'menu-label', style: item.style }, item.label), item.checked ? icon('check', 16) : item.hint && h('kbd', {}, item.hint));
         shown.push({ item, el }); list.append(el);
       }
       if (!shown.length) list.append(h('div', { class: 'menu-empty' }, 'No matches'));

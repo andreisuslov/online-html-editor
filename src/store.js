@@ -1,4 +1,4 @@
-// Documents are kept in this browser only (IndexedDB).
+// Documents are kept in this browser only (IndexedDB). The database keeps its first name so existing drafts stay available.
 const open = new Promise((ok, no) => {
   const r = indexedDB.open('galley', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('docs', { keyPath: 'id' });

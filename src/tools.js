@@ -43,7 +43,7 @@ export function replaceDialog(run) {
 }
 
 /** Panel for the current element: common styles, then raw attributes. */
-export function inspector(root, el, { win, commit, close }) {
+export function inspector(root, el, { win, commit, close, pickFont, fontName }) {
   const field = (label, control) => h('label', { class: 'field' }, h('span', {}, label), control);
   if (!el) { root.replaceChildren(h('header', {}, h('h2', {}, 'Style'), iconButton('close', 'Close panel', close)), h('p', { class: 'note' }, 'Click a block in the page to change its style.')); return; }
   const cs = win.getComputedStyle(el);
@@ -63,11 +63,11 @@ export function inspector(root, el, { win, commit, close }) {
     const r = h('div', { class: 'attr' }, n, v, iconButton('close', 'Remove attribute', () => { if (old) el.removeAttribute(old); r.remove(); commit(); }));
     return r;
   };
-  const attrs = h('div', {}, [...el.attributes].filter((a) => !a.name.startsWith('data-galley-') && a.name !== 'style').map((a) => attrRow(a.name, a.value)));
+  const attrs = h('div', {}, [...el.attributes].filter((a) => !a.name.startsWith('data-htmled-') && a.name !== 'style').map((a) => attrRow(a.name, a.value)));
   root.replaceChildren(
     h('header', {}, h('h2', {}, `<${el.localName}>`), iconButton('close', 'Close panel', close)),
     h('h3', {}, 'Text'), text('Size', 'font-size'), choose('Weight', 'font-weight', [['300', 'Light'], ['400', 'Regular'], ['500', 'Medium'], ['600', 'Semibold'], ['700', 'Bold'], ['800', 'Extra bold']]),
-    text('Font', 'font-family'), text('Line height', 'line-height'), choose('Align', 'text-align', [['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']]), color('Color', 'color'),
+    field('Font', h('button', { type: 'button', class: 'btn pick', onclick: (e) => pickFont(e.currentTarget.getBoundingClientRect()) }, fontName)), text('Line height', 'line-height'), choose('Align', 'text-align', [['left', 'Left'], ['center', 'Center'], ['right', 'Right'], ['justify', 'Justify']]), color('Color', 'color'),
     h('h3', {}, 'Box'), color('Background', 'background-color'), text('Padding', 'padding'), text('Margin', 'margin'), text('Width', 'width'), text('Max width', 'max-width'), text('Height', 'height'), text('Border', 'border'), text('Corners', 'border-radius'), text('Opacity', 'opacity'),
     ...(/flex|grid/.test(cs.display) ? [text('Gap', 'gap')] : []),
     h('h3', {}, 'Attributes'), attrs, h('button', { class: 'btn', onclick: () => { const r = attrRow(); attrs.append(r); r.firstChild.focus(); } }, 'Add attribute'));

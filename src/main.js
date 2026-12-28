@@ -48,7 +48,7 @@ function record(source, kind) {
   changed(source);
 }
 function changed(source) {
-  app.doc.source = source; app.doc.unsaved = true; app.doc.updated = Date.now(); app.dirty = true;
+  app.doc.source = source; app.doc.unsaved = true; app.doc.updated = Date.now(); app.dirty = true; if (app.doc.handle) showStatus();
   clearTimeout(saveTimer); saveTimer = setTimeout(persist, 400);
   ui.undo.disabled = app.at <= 0; ui.redo.disabled = app.at >= app.hist.length - 1;
   clearTimeout(app.metaTimer); app.metaTimer = setTimeout(refreshMeta, 250);
@@ -139,7 +139,7 @@ async function save(as = false, overwrite = false) {
     const handle = fresh ? await showSaveFilePicker({ suggestedName: doc.name, types: [{ description: 'HTML', accept: { 'text/html': ['.html', '.htm'] } }] }) : doc.handle;
     if (await handle.requestPermission?.({ mode: 'readwrite' }) === 'denied') return toast(`The browser was not allowed to write to ${handle.name}.`, { label: 'Download instead', run: download });
     if (!fresh && !overwrite && doc.fileTime && (await handle.getFile()).lastModified !== doc.fileTime) {
-      return void dialog(`${handle.name} changed outside Galley`, h('p', {}, 'Another program changed this file after you opened it. Saving now replaces those changes with your version.'), [
+      return void dialog(`${handle.name} changed outside this editor`, h('p', {}, 'Another program changed this file after you opened it. Saving now replaces those changes with your version.'), [
         { label: 'Save as a new file', run: () => { save(true); } }, { label: 'Replace the file', primary: true, run: () => { save(false, true); } }]);
     }
     const w = await handle.createWritable(); await w.write(text); await w.close();
@@ -169,7 +169,7 @@ async function docList(current, after) {
 async function home() {
   if (app.doc) { flush(); await persist(); }
   app.doc = null; closePopover(); ui = {}; if (visual) { visual.bubble.remove(); visual = null; }
-  document.title = 'Galley: edit HTML visually';
+  document.title = 'Free Online HTML Editor and Preview Tool';
   const area = h('textarea', { placeholder: '<!DOCTYPE html>\nPaste your HTML here', 'aria-label': 'Paste HTML', spellcheck: false });
   const start = () => { if (area.value.trim()) openDoc({ text: area.value }); else { toast('Paste some HTML first'); area.focus(); } };
   const recent = h('section', { class: 'recent' });
@@ -181,8 +181,8 @@ async function home() {
     if (looksHtml || rich) { e.preventDefault(); openDoc({ text: looksHtml ? text : BLANK.replace(/<h1>[\s\S]*<p><\/p>/, () => cleanPasted(rich).innerHTML) }); }
   });
   root.replaceChildren(h('div', { class: 'home' }, h('div', { class: 'home-in' },
-    h('h1', {}, 'Edit any HTML page like a document'),
-    h('p', { class: 'lede' }, 'Click into the page and type. The parts you don’t touch keep their original code. Files stay in this browser.'),
+    h('h1', {}, 'Free Online HTML Editor and Preview Tool'),
+    h('p', { class: 'lede' }, 'Paste or open an HTML page, then click into it and type. The parts you don’t touch keep their original code. Files stay in this browser.'),
     h('div', { class: 'sheet' }, area, h('div', { class: 'row' },
       h('button', { class: 'btn primary', onclick: start }, 'Edit this HTML'), h('button', { class: 'btn', onclick: browse }, 'Open a file'), h('button', { class: 'btn', onclick: () => openDoc({ name: 'Untitled.html', text: BLANK }) }, 'Start a blank page'))),
     recent)));
@@ -222,7 +222,7 @@ async function show(doc) {
     h('header', { class: 'bar' },
       h('div', { class: 'group' }, button('sidebar', 'Documents and outline', () => { ui.side.hidden = !ui.side.hidden; localStorage.setItem('galley-side', ui.side.hidden ? 'off' : 'on'); }), ui.title, ui.saved),
       ui.modes,
-      h('div', { class: 'group' }, ui.undo, ui.redo, ui.device, button('style', 'Style panel', () => toggleInspector()), button('tools', 'Tools', (e) => drop(e, tools())), button('theme', 'Light or dark', toggleTheme),
+      h('div', { class: 'group' }, ui.undo, ui.redo, button('font', 'Page fonts', (e) => pageFonts(e.currentTarget.getBoundingClientRect())), ui.device, button('style', 'Style panel', () => toggleInspector()), button('tools', 'Tools', (e) => drop(e, tools())), button('theme', 'Light or dark', toggleTheme),
         h('div', { class: 'save' }, h('button', { class: 'btn primary', title: keys('Mod+S'), onclick: () => save() }, window.showSaveFilePicker ? 'Save' : 'Download'), h('button', { class: 'btn primary', 'aria-label': 'More ways to export', onclick: (e) => drop(e, exports()) }, icon('down2', 16))))),
     ui.side, h('main', { class: 'main' }, ui.panes, h('footer', { class: 'foot' }, ui.path, ui.count)), ui.insp));
   visual = new Visual(ui.stage, {
@@ -234,7 +234,7 @@ async function show(doc) {
     onchange: () => { clearTimeout(codeTimer); codeTimer = setTimeout(() => { codeTimer = null; applyCode(code.value); }, 350); },
     oncursor: (pos) => { if (app.mode === 'split') revealInPage(pos); },
   });
-  if (location.hostname === 'localhost') window.__galley = { app, visual, code };
+  if (location.hostname === 'localhost') window.__editor = { app, visual, code };
   app.mode = 'visual'; setMode(['visual', 'split'].includes(localStorage.getItem('galley-mode')) ? localStorage.getItem('galley-mode') : 'visual', true);
   const ok = await visual.render(doc.source);
   if (!ok && visual.unsupported) { setMode('code'); toast('This file uses a frameset, which can only be edited as code.'); }
@@ -254,7 +254,7 @@ async function setMode(m, first) {
   if (m === 'code') { visual.bubble.hidden = true; code.view.focus(); code.view.requestMeasure(); }
   visual.position();
 }
-// The preview runs the page's scripts in a sandbox that cannot see Galley or its saved documents.
+// The preview runs the page's scripts in a sandbox that cannot see the editor or its saved documents.
 function showPreview() { visual.bubble.hidden = true; ui.preview.replaceChildren(h('iframe', { title: 'Preview', sandbox: 'allow-scripts allow-forms allow-popups allow-modals', srcdoc: app.doc.source })); }
 
 let shownFor;
@@ -272,7 +272,7 @@ function revealInPage(pos) {
   for (const [n, [a, b]] of visual.ranges) if (n.nodeType === 1 && a <= pos && pos <= b && b - a < size) { best = n; size = b - a; }
   best?.isConnected && best.scrollIntoView({ block: 'nearest' });
 }
-function drawInspector() { inspector(ui.insp, visual.current, { win: visual.win, commit: () => visual.commit(), close: () => toggleInspector(false) }); }
+function drawInspector() { inspector(ui.insp, visual.current, { win: visual.win, commit: () => visual.commit(), fontName: visual.fontAt(visual.current), pickFont: (r) => visual.fontMenu(r, visual.current, drawInspector), close: () => toggleInspector(false) }); }
 function toggleInspector(on = ui.insp.hidden) { ui.insp.hidden = !on; if (on) drawInspector(); }
 async function sidebar() {
   if (!ui.side) return;
@@ -287,11 +287,12 @@ function refreshMeta() {
   if (!app.doc || !visual?.body) return;
   const words = (visual.body.innerText.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).length;
   ui.count.textContent = `${words.toLocaleString()} words, ${(new Blob([app.doc.source]).size / 1024).toFixed(1)} KB`;
-  document.title = `${app.doc.name} | Galley`; sidebar();
+  document.title = `${app.doc.name} | HTML Editor`; sidebar();
 }
 
 // ---------- tools ----------
 async function needVisual() { flush(); if (app.stale) { app.stale = false; await visual.render(app.doc.source); } }
+const pageFonts = async (rect) => { if (ui.stage.hidden) await setMode('visual'); visual.pageFontMenu(rect); };
 const cleanUp = () => cleanDialog(async (fns) => { await needVisual(); const before = app.doc.source.length; fns.forEach((f) => f(visual.body)); visual.commit(); visual.updateCurrent(); const n = before - app.doc.source.length; toast(n > 0 ? `Cleaned up ${n.toLocaleString()} characters` : app.doc.source.length === before ? 'Nothing to clean up' : 'Cleaned up'); });
 const findReplace = () => replaceDialog((rules, scope) => {
   flush(); let n = 0;
@@ -324,7 +325,7 @@ const help = () => dialog('Keyboard shortcuts', h('div', { class: 'short' }, [
 const mod = () => keys('Mod');
 const palette = () => menu([...tools().map((t) => ({ ...t, group: null })), ...exports(), { label: 'Undo', icon: 'undo', run: () => travel(true) }, { label: 'Redo', icon: 'redo', run: () => travel(false) },
   ...['visual', 'split', 'code', 'preview'].map((m) => ({ label: `${m[0].toUpperCase()}${m.slice(1)} view`, icon: m === 'code' ? 'code' : 'eye', run: () => setMode(m) })),
-  { label: 'Style panel', icon: 'style', run: () => toggleInspector() }, { label: 'Light or dark', icon: 'theme', run: toggleTheme }, { label: 'Open a file', icon: 'folder', run: browse }, { label: 'Paste or start new', icon: 'newfile', run: home }],
+  { label: 'Page fonts', icon: 'font', words: 'typeface family', run: () => pageFonts({ left: innerWidth / 2 - 134, right: innerWidth / 2 + 134, top: 90, bottom: 90 }) }, { label: 'Style panel', icon: 'style', run: () => toggleInspector() }, { label: 'Light or dark', icon: 'theme', run: toggleTheme }, { label: 'Open a file', icon: 'folder', run: browse }, { label: 'Paste or start new', icon: 'newfile', run: home }],
 { left: innerWidth / 2 - 134, right: innerWidth / 2 + 134, top: 90, bottom: 90 }, { filter: true, placeholder: 'Search commands', onclose: () => { if (!ui.stage?.hidden) visual?.focus(); } });
 
 function shortcut(e) {

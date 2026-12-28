@@ -154,3 +154,5 @@ input[type=text], input[type=url], input:not([type]), select { width: 100%; padd
   .panes.split { flex-direction: column; } .stage { padding-left: 34px; } .code { border-left: 0; border-top: 1px solid var(--line); }
 }
 @media (hover: none) { .doc-row .icon-btn { opacity: 1; } }
+.bubble-font span { max-width: 108px; overflow: hidden; text-overflow: ellipsis; }
+.btn.pick { text-align: left; padding: 4px 8px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

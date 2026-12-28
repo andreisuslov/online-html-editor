@@ -13,7 +13,7 @@ const IMPLIED = new Set('html head body tbody tr colgroup'.split(' '));
 const BLOCKISH = new Set(('address article aside blockquote center dd details dialog div dl dt fieldset figcaption figure footer form ' +
   'h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section summary table tbody td tfoot th thead tr ul video iframe').split(' '));
 const OPTIONAL_END = new Set('li p dt dd tr td th thead tbody tfoot option optgroup rt rp colgroup'.split(' '));
-const PRIVATE = 'data-galley-'; // attributes the editor adds for itself; never written out
+const PRIVATE = 'data-htmled-'; // attributes the editor adds for itself; never written out
 
 const records = new WeakMap(); // live node -> original source text
 const moved = new WeakSet();   // nodes that need fresh indentation
@@ -76,6 +76,21 @@ export function parseSource(source) {
   const head = html.childNodes.find((n) => n.tagName === 'head');
   const quirks = tree.mode === 'quirks' && /<(html|body|head)\b/i.test(source);
   return { source, html, head, body, quirks, prefix: source.slice(0, start), suffix: source.slice(end), end };
+}
+
+/** Insert markup at the end of the head, creating no other changes. Works on fragments without a head too. */
+export function addToHead(prefix, markup) {
+  const tree = parse(prefix, { sourceCodeLocationInfo: true });
+  const html = tree.childNodes.find((n) => n.tagName === 'html'), head = html.childNodes.find((n) => n.tagName === 'head');
+  const l = head.sourceCodeLocation, doctype = tree.childNodes.find((n) => n.nodeName === '#documentType');
+  const at = l?.endTag?.startOffset ?? l?.startTag?.endOffset ?? html.sourceCodeLocation?.startTag?.endOffset ?? doctype?.sourceCodeLocation?.endOffset ?? 0;
+  const before = prefix.slice(0, at), after = prefix.slice(at);
+  const indent = before.match(/\n([ \t]*)$/)?.[1];
+  if (l?.endTag && indent !== undefined) {
+    const pad = before.match(/\n([ \t]*)<[^\n]*\n[ \t]*$/)?.[1] ?? indent;
+    return before.slice(0, before.length - indent.length) + markup.replace(/^/gm, pad) + '\n' + indent + after;
+  }
+  return before + (at ? '\n' + markup : markup + '\n') + after;
 }
 
 function setAttr(doc, el, a) {
@@ -192,12 +207,41 @@ function textSource(node) {
   return join(old.slice(0, a)) + join(fresh.slice(a, fresh.length - b)) + join(old.slice(old.length - b));
 }
 
+/** Split a text node and its source text at the same place. Returns the second half. */
+export function splitText(node, offset) {
+  const rec = records.get(node), whole = rec?.value === node.data ? rec : null;
+  const tail = node.splitText(offset);
+  if (!whole) return tail;
+  let seen = 0, at = 0;
+  for (const u of units(whole.raw)) {
+    const size = u.space || u.char.length;
+    if (seen + size > offset) { if (u.space === u.raw.length) at += offset - seen; else if (seen !== offset) return tail; seen = offset; break; }
+    seen += size; at += u.raw.length;
+  }
+  if (seen !== offset) return tail;
+  records.set(node, { value: node.data, raw: whole.raw.slice(0, at) });
+  records.set(tail, { value: tail.data, raw: whole.raw.slice(at) });
+  return tail;
+}
+/** Like Node.normalize(), but joins the source text of the pieces as well. */
+export function joinText(root) {
+  const w = root.ownerDocument.createTreeWalker(root, 4), first = [];
+  while (w.nextNode()) if (w.currentNode.nextSibling?.nodeType === 3 && w.currentNode.previousSibling?.nodeType !== 3) first.push(w.currentNode);
+  const joined = first.map((n) => {
+    let raw = '', value = '', known = false;
+    for (let t = n; t?.nodeType === 3; t = t.nextSibling) { known ||= records.has(t); raw += textSource(t); value += t.data; if (helpers.has(t)) helpers.add(n); }
+    return known && n.data ? [n, { value, raw }] : null;
+  });
+  root.normalize();
+  for (const j of joined) if (j) records.set(...j);
+}
+
 /** Overrides how a text node is written, without changing what is displayed. */
 export const setRaw = (node, raw) => records.set(node, { value: node.data, raw });
 
 function openTag(el) {
   const attrs = attrsOf(el).filter((a) => a.value !== '' || !/^(style|class)$/.test(a.name))
-    .map((a) => ` ${a.name}` + (a.value === '' && !/^(alt|href|src|value)$/.test(a.name) ? '' : `="${escAttr(a.value)}"`));
+    .map((a) => ` ${a.name}` + (a.value === '' && !/^(alt|href|src|value)$/.test(a.name) ? '' : a.value.includes('"') && !a.value.includes("'") ? `='${escAttr(a.value).replace(/&quot;/g, '"')}'` : `="${escAttr(a.value)}"`));
   return `<${el.namespaceURI === HTML ? el.localName : el.tagName}${attrs.join('')}>`;
 }
 
@@ -266,7 +310,7 @@ export async function prepareCanvas({ html, head, body, quirks }, doc, win) {
   let styled = sources.length > 0, config = null;
   for (const n of parts) {
     const text = n.childNodes.map((c) => c.value || '').join('');
-    if (n.tagName === 'style' || (n.tagName === 'link' && /\bstylesheet\b/i.test(attr(n, 'rel')))) styled = true;
+    if (n.tagName === 'style' || (n.tagName === 'link' && /\bstylesheet\b/i.test(attr(n, 'rel')))) styled ||= attr(n, 'id') !== 'page-fonts' && !attr(n, 'href').startsWith('https://fonts.googleapis.com/');
     else if (n.tagName === 'script') { // never run: Tailwind settings are read as data
       const m = text.match(/^\s*(?:window\.)?tailwind\.config\s*=([^]*)$/);
       if (m) config = readLiteral(m[1]) || config;
@@ -282,5 +326,5 @@ export async function prepareCanvas({ html, head, body, quirks }, doc, win) {
     liveHead.append(s);
   })))]);
   if (config && win.tailwind) win.tailwind.config = win.JSON.parse(JSON.stringify(config));
-  return { styled, body: liveBody };
+  return { styled, body: liveBody, head: liveHead };
 }
