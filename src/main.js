@@ -48,7 +48,7 @@ function record(source, kind) {
   changed(source);
 }
 function changed(source) {
-  app.doc.source = source; app.doc.updated = Date.now(); app.dirty = true;
+  app.doc.source = source; app.doc.unsaved = true; app.doc.updated = Date.now(); app.dirty = true;
   clearTimeout(saveTimer); saveTimer = setTimeout(persist, 400);
   ui.undo.disabled = app.at <= 0; ui.redo.disabled = app.at >= app.hist.length - 1;
   clearTimeout(app.metaTimer); app.metaTimer = setTimeout(refreshMeta, 250);
@@ -69,7 +69,7 @@ function flush() {
 async function persist() {
   clearTimeout(saveTimer); saveTimer = null;
   if (!app.doc) return;
-  try { await store.put({ ...app.doc }); app.dirty = false; if (ui.saved) ui.saved.textContent = 'Saved in this browser'; } catch (e) {
+  try { await store.put({ ...app.doc }); app.dirty = false; showStatus(); } catch (e) {
     if (ui.saved) ui.saved.textContent = 'Not saved in this browser';
     if (!app.warned) { app.warned = true; toast('This browser blocked local storage. Download your file to keep changes.'); }
   }
@@ -106,7 +106,7 @@ async function readFile(file) {
 async function openFile(file, handle) {
   if (!file) return;
   if (!/\.(html?|xhtml|svg|txt|php|md|vue|ejs|hbs|njk|liquid|tpl)$/i.test(file.name) && !/^text\//.test(file.type)) { toast(`${file.name} is not an HTML file`); return; }
-  await openDoc({ name: file.name, text: await readFile(file), handle });
+  await openDoc({ name: file.name, text: await readFile(file), handle, fileTime: file.lastModified });
 }
 async function browse() {
   if (window.showOpenFilePicker) {
@@ -115,12 +115,12 @@ async function browse() {
   openFile(await pickFile('.html,.htm,.xhtml,.txt,text/html'));
 }
 const titleOf = (s) => s.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1].trim();
-async function openDoc({ name, text, handle }) {
+async function openDoc({ name, text, handle, fileTime }) {
   if (app.doc) { flush(); await persist(); }
   const crlf = /\r\n/.test(text);
   const source = text.replace(/\r\n?/g, '\n');
   if (!name) { const t = h('textarea'); t.innerHTML = titleOf(source) || 'Untitled'; name = `${t.value.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) || 'Untitled'}.html`; }
-  await show({ id: crypto.randomUUID(), name, source, crlf, handle: handle || null, updated: Date.now() });
+  await show({ id: crypto.randomUUID(), name, source, crlf, handle: handle || null, fileTime: handle ? fileTime : null, updated: Date.now() });
   persist();
 }
 const output = () => { flush(); return app.doc.crlf ? app.doc.source.replace(/\n/g, '\r\n') : app.doc.source; };
@@ -130,18 +130,32 @@ function download() {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
   toast(`Downloaded ${app.doc.name}`);
 }
-async function save(as = false) {
-  const text = output();
+/** Writes to the opened file where the browser allows it (Chrome and Edge); otherwise downloads. */
+async function save(as = false, overwrite = false) {
   if (!window.showSaveFilePicker) return download();
+  const text = output(), doc = app.doc, { source } = doc;
   try {
-    if (as || !app.doc.handle) { app.doc.handle = await showSaveFilePicker({ suggestedName: app.doc.name, types: [{ description: 'HTML', accept: { 'text/html': ['.html', '.htm'] } }] }); app.doc.name = app.doc.handle.name; ui.title.value = app.doc.name; }
-    if (await app.doc.handle.requestPermission?.({ mode: 'readwrite' }) === 'denied') return toast('The browser was not allowed to write to that file. Use Download instead.');
-    const w = await app.doc.handle.createWritable(); await w.write(text); await w.close();
-    persist(); toast(`Saved to ${app.doc.name}`);
+    const fresh = as || !doc.handle;
+    const handle = fresh ? await showSaveFilePicker({ suggestedName: doc.name, types: [{ description: 'HTML', accept: { 'text/html': ['.html', '.htm'] } }] }) : doc.handle;
+    if (await handle.requestPermission?.({ mode: 'readwrite' }) === 'denied') return toast(`The browser was not allowed to write to ${handle.name}.`, { label: 'Download instead', run: download });
+    if (!fresh && !overwrite && doc.fileTime && (await handle.getFile()).lastModified !== doc.fileTime) {
+      return void dialog(`${handle.name} changed outside Galley`, h('p', {}, 'Another program changed this file after you opened it. Saving now replaces those changes with your version.'), [
+        { label: 'Save as a new file', run: () => { save(true); } }, { label: 'Replace the file', primary: true, run: () => { save(false, true); } }]);
+    }
+    const w = await handle.createWritable(); await w.write(text); await w.close();
+    Object.assign(doc, { handle, name: handle.name, fileTime: (await handle.getFile()).lastModified, unsaved: doc.source !== source });
+    if (app.doc === doc) { ui.title.value = doc.name; persist(); } else store.put({ ...doc }).catch(() => {});
+    toast(`Saved to ${doc.name}`);
   } catch (e) {
     if (e.name === 'AbortError') return;
-    toast(`Could not write to ${app.doc.name}.`, { label: 'Download instead', run: download });
+    toast(e.name === 'NotFoundError' ? `${doc.name} was moved or deleted.` : `Could not write to ${doc.name}.`, { label: 'Save as', run: () => save(true) });
   }
+}
+function showStatus() {
+  if (!ui.saved || !app.doc) return;
+  const { handle, unsaved } = app.doc;
+  ui.saved.textContent = !handle ? 'Saved in this browser' : unsaved ? 'File not updated yet' : 'Saved to file';
+  ui.saved.title = handle ? `${unsaved ? 'Your edits are kept in this browser. Press Save to write them to' : 'Up to date with'} ${handle.name}` : 'Press Save to put this on your computer';
 }
 
 // ---------- start screen ----------
@@ -224,7 +238,7 @@ async function show(doc) {
   app.mode = 'visual'; setMode(['visual', 'split'].includes(localStorage.getItem('galley-mode')) ? localStorage.getItem('galley-mode') : 'visual', true);
   const ok = await visual.render(doc.source);
   if (!ok && visual.unsupported) { setMode('code'); toast('This file uses a frameset, which can only be edited as code.'); }
-  refreshMeta(); ui.saved.textContent = 'Saved in this browser';
+  refreshMeta(); showStatus();
 }
 async function setMode(m, first) {
   if (!first) flush();

@@ -177,9 +177,33 @@ const tests = {
   },
 };
 
+// Saving in place exists only in Chromium browsers. The picker is replaced; the file handle is a real one.
+const chromiumOnly = {
+  async 'save writes back to the opened file'(t) {
+    const { page } = t, html = '<!DOCTYPE html>\r\n<p class=a>Hello</p>\r\n';
+    await page.addInitScript(() => {
+      const get = async (n, o) => (await navigator.storage.getDirectory()).getFileHandle(n, o);
+      window.disk = { read: async (n) => (await (await get(n)).getFile()).text(), write: async (n, x) => { const w = await (await get(n, { create: true })).createWritable(); await w.write(x); await w.close(); } };
+      window.saveAs = 0; window.showOpenFilePicker = async () => [await get('page.html')]; window.showSaveFilePicker = async () => { window.saveAs++; return get('copy.html', { create: true }); };
+    });
+    const read = (n = 'page.html') => page.evaluate((x) => window.disk.read(x), n), status = (s) => page.waitForFunction((x) => document.querySelector('.saved')?.textContent === x, s);
+    await page.goto(url); await page.evaluate((x) => window.disk.write('page.html', x), html);
+    await page.click('text=Open a file'); await status('Saved to file');
+    await t.caret('p', 5); await t.type(' you'); await status('File not updated yet'); assert.equal(await read(), html);
+    await t.key('Mod+s'); await status('Saved to file'); assert.equal(await read(), html.replace('Hello', 'Hello you'));
+    await page.reload(); await page.click('.recent .doc-row button'); await status('Saved to file'); // still linked after a reload
+    await t.caret('p', 9); await t.type('!'); await page.click('.save .primary'); await status('Saved to file'); assert.equal(await read(), html.replace('Hello', 'Hello you!'));
+    assert.equal(await page.evaluate(() => window.saveAs), 0, 'no save dialog for an opened file');
+    await page.waitForTimeout(20); await page.evaluate(() => window.disk.write('page.html', 'other')); await t.caret('p', 0); await t.type('A'); await t.key('Mod+s');
+    await page.waitForSelector('dialog:has-text("changed outside")'); assert.equal(await read(), 'other');
+    await page.click('dialog >> text=Replace the file'); await status('Saved to file'); assert.equal(await read(), html.replace('Hello', 'AHello you!'));
+    await page.click('[aria-label="More ways to export"]'); await page.click('.menu-item:has-text("Save as")'); await page.waitForFunction(() => document.querySelector('.title').value === 'copy.html'); assert.equal(await read('copy.html'), await read());
+  },
+};
+
 async function run(name) {
   const browser = await pw[name].launch(); let failed = 0;
-  await Promise.all(Object.entries(tests).map(async ([title, fn]) => {
+  await Promise.all(Object.entries({ ...tests, ...(name === 'chromium' ? chromiumOnly : {}) }).map(async ([title, fn]) => {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(); page.setDefaultTimeout(8000);
     const errors = []; page.on('pageerror', (e) => { if (!/ResizeObserver/.test(e.message)) errors.push(e.stack || e.message); });
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
