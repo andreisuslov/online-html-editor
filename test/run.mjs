@@ -116,6 +116,32 @@ const tests = {
     await t.drag('#a', '#c', 0.5, 0.9);
     assert.equal(await t.src(), wrap('<p id="b">B</p>\n<p id="c">C</p>\n<p id="a">A</p>'));
   },
+  async 'the buttons stay with their block on the way to them'(t) {
+    const { page } = t, src = wrap('<p id="p">Intro</p>\n<ul id="u">\n<li id="a">First</li>\n<li id="b">Second<br>line two<br>line three\n<ul><li id="n">Nested</li></ul></li>\n<li id="c">Third</li>\n</ul>\n<div id="card" style="padding:30px"><p id="k">In a card</p></div>');
+    const go = async (sel, button, dy = 8) => { // moves like a hand, over everything between the text and the button
+      const b = await t.canvas().locator(sel).boundingBox(); await page.mouse.move(b.x + 60, b.y + dy); await page.mouse.move(b.x + 20, b.y + dy, { steps: 4 }); await page.waitForTimeout(60);
+      const g = await page.locator(button).boundingBox(); await page.mouse.move(g.x + 10, g.y + 13, { steps: 25 }); await page.waitForTimeout(60);
+      assert.equal(await page.evaluate(() => window.__editor.visual.hover.id), sel.slice(1)); assert.deepEqual(await page.locator(button).boundingBox(), g, `the button of ${sel} moved away`);
+    };
+    await t.open(src);
+    for (const [sel, dy] of [['#a'], ['#b'], ['#b', 45], ['#n'], ['#c'], ['#k'], ['#p']]) for (const button of ['.grab', '.handle button:first-child']) await go(sel, button, dy);
+    const at = await t.canvas().locator('#a').boundingBox(), c = await t.canvas().locator('#c').boundingBox(); // down the bullets: always an item, never the list
+    await page.mouse.move(at.x - 14, at.y + 4);
+    for (let y = at.y + 4; y < c.y + c.height - 2; y += 3) { await page.mouse.move(at.x - 14, y); assert.match(await page.evaluate(() => window.__editor.visual.hover.id), /^[abcn]$/); }
+    await go('#a', '.handle button:first-child'); await page.mouse.down(); await page.mouse.up(); await page.keyboard.press('Escape'); await t.type('New');
+    assert.match(await t.src(), /First<\/li>\s*<li>\/?New<\/li>\s*<li id="b">/);
+    await t.open(src); await go('#c', '.grab'); const a = await t.canvas().locator('#a').boundingBox();
+    await page.mouse.down(); await page.mouse.move(a.x + 30, a.y + 2, { steps: 12 }); await page.mouse.up(); await page.waitForTimeout(60);
+    assert.match(await t.src(), /<ul id="u">\s*<li id="c">Third<\/li>\s*<li id="a">/);
+  },
+  async 'a page script report keeps pending bold, and typing keeps hidden spaces'(t) {
+    const src = wrap('<style>img { display: block }</style><p>Hi <img alt="x"> there</p>\n<script>1</script>');
+    const plain = wrap('<p>Hi</p>\n<script>1</script>');
+    await t.open(plain); await t.page.waitForFunction(() => window.__editor.visual.report);
+    await t.caret('p', 2); await t.key('Mod+b'); await t.page.evaluate(() => { const v = window.__editor.visual; v.display(v.report); }); await t.type('!');
+    assert.equal(await t.src(), plain.replace('Hi', 'Hi<strong>!</strong>'));
+    await t.open(src); await t.caret('p', 2); await t.type('!?'); assert.equal(await t.src(), src.replace('Hi', 'Hi!?'));
+  },
   async 'block menu and block selection keys'(t) {
     await t.open(wrap('<p id="a">A</p>\n<p id="b">B</p>'));
     await t.hover('#a'); await t.page.click('.grab'); await t.page.click('.menu-item:has-text("Duplicate")');

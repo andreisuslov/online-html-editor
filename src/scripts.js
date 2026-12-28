@@ -15,6 +15,7 @@ function reporter(token, mark) {
   // Some browsers hide the message, so repeated messages are told apart by number.
   const fail = (m) => { if (!settled) errors.push(`${m}\n${errors.filter((e) => e.startsWith(`${m}\n`)).length}`); };
   const id = (n) => (n && n.nodeType === 1 ? n.getAttribute(mark) : null);
+  const all = (css) => Document.prototype.querySelectorAll.call(document, css); // a form named querySelectorAll hides the method
   addEventListener('error', (e) => { if (e.message) fail(e.message); });
   addEventListener('unhandledrejection', (e) => fail(String((e.reason && e.reason.message) || e.reason)));
   new MutationObserver((list) => {
@@ -41,7 +42,7 @@ function reporter(token, mark) {
       const value = el.getAttribute(name);
       if (value !== null) attrs.push([id(el), name, await inline(value)]);
     }
-    for (const el of document.querySelectorAll(`[${mark}]`)) {
+    for (const el of all(`[${mark}]`)) {
       if (first.has(id(el))) { el.removeAttribute(mark); continue; } // a copy the script made
       first.add(id(el));
       if (el.localName === 'canvas' && el.width && el.height) try { canvases.push([id(el), el.width, el.height, el.toDataURL(), el.getAttribute('style') || '']); } catch { /* drawn from another site */ }
@@ -56,7 +57,7 @@ function reporter(token, mark) {
         else if (n.nodeType === 3 && n.data.trim()) added.push([parent === document.body ? '' : id(parent), after, n.data, true]);
       }
     }
-    for (const n of document.querySelectorAll('style, link[rel~=stylesheet]')) {
+    for (const n of all('style, link[rel~=stylesheet]')) {
       if (id(n) !== null) continue;
       let css = n.textContent;
       if (n.localName === 'style' && !css.trim()) try { css = [...n.sheet.cssRules].map((r) => r.cssText).join('\n'); } catch { /* unreadable */ }

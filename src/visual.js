@@ -36,6 +36,8 @@ const hrefOf = (a) => (a.getAttribute('href') ?? a.getAttribute('xlink:href') ??
 const next = (el) => el.nextElementSibling;
 const textLen = (n) => n.textContent.length;
 
+const HANDLE = 52, markerOf = (e) => (e.nodeName === 'LI' ? 22 : 0); // how far left of a block its buttons start
+
 export class Visual {
   /** hooks: change(source, kind), current(el), shortcut(event) -> handled, files(fileList) */
   constructor(stage, hooks) {
@@ -118,9 +120,9 @@ export class Visual {
   }
   display(report) {
     this.report = report;
-    const at = this.capture();
+    const at = this.capture(), spot = () => { const s = this.sel; return [s?.anchorNode, s?.anchorOffset, s?.focusNode, s?.focusOffset]; }, was = spot();
     show(report, this);
-    if (at) this.restore(at);
+    if (at && spot().some((x, i) => x !== was[i])) this.restore(at); // setting the caret again would drop a pending bold or italic
     this.position();
   }
   setScripts(on) {
@@ -945,8 +947,16 @@ export class Visual {
     if (e.key === 'Delete' && !mod && !e.altKey && this.range.collapsed && cur && this.atEnd(cur) && this.join(cur, next(cur))) e.preventDefault();
     if (e.key === 'ArrowDown' && inPre && !next(inPre) && this.atEnd(inPre)) stop(() => { this.caret(this.after(inPre, this.make('p'))); this.commit(); });
   }
+  /** Browsers delete spaces that are not displayed, such as before a block image, when you type next to them. */
+  keepGap() {
+    const g = this.gap; this.gap = null;
+    if (!g?.n.isConnected || !g.n.data.startsWith(g.want)) return;
+    const left = g.n.data.slice(g.want.length);
+    if (left !== g.space && g.space.startsWith(left)) g.n.appendData(g.space.slice(left.length));
+  }
   input(e) {
     if (this.composing) return;
+    this.keepGap();
     if (this.linkBarFor) { this.linkBarFor = null; this.bubble.hidden = true; }
     if (/^delete/.test(e.inputType || '')) { // browsers add styled spans when they join blocks
       const at = this.capture();
@@ -1022,6 +1032,19 @@ export class Visual {
     for (const f of t.querySelectorAll('iframe,embed,object')) { const r = f.getBoundingClientRect(); if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return f; }
     return t;
   }
+  hoverAt(x, y) { // the block whose buttons to show
+    let b = this.blockOf(this.hit(x, y)); const now = this.hover;
+    if (now?.isConnected && now !== b && (!b || b.contains(now))) { // on the way to the buttons, the pointer crosses the container
+      const r = now.getBoundingClientRect();
+      if (x <= r.left + 1 && x >= r.left - HANDLE - markerOf(now) && y >= r.top - 6 && y <= r.bottom + 6) return now;
+    }
+    while (b && /^(UL|OL|MENU|DL)$/.test(b.nodeName)) { // beside or between items: the nearest item, not the whole list
+      const far = (c) => { const r = c.getBoundingClientRect(); return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)); };
+      const items = this.childBlocks(b); if (!items.length) break;
+      b = items.reduce((p, c) => (far(c) < far(p) ? c : p));
+    }
+    return b;
+  }
   bindDoc(doc) {
     const on = (t, fn, opt) => doc.addEventListener(t, fn, opt);
     on('keydown', (e) => this.key(e));
@@ -1029,6 +1052,11 @@ export class Visual {
     on('input', (e) => { if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.nodeName)) return; this.input(e); });
     on('beforeinput', (e) => {
       if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') { e.preventDefault(); this.hooks.history(e.inputType === 'historyUndo'); }
+      this.gap = null;
+      if (e.inputType === 'insertText' && /\S$/.test(e.data || '') && this.range?.collapsed && this.range.startContainer.nodeType === 3) { // see keepGap
+        const n = this.range.startContainer, o = this.range.startOffset, space = n.data.slice(o).match(/^[ \t\n\r\f]+$/)?.[0];
+        if (space) this.gap = { n, space, want: n.data.slice(0, o) + e.data };
+      }
       if (e.inputType === 'insertText' && e.data && !this.composing && this.range) { // engines disagree about typing in <pre>
         const n = this.range.startContainer, pre = (n.nodeType === 1 ? n : n.parentElement).closest('pre');
         if (pre) { e.preventDefault(); this.insertText(e.data, pre); this.later(); this.updateCurrent(); this.position(); }
@@ -1062,7 +1090,7 @@ export class Visual {
     for (const t of ['keydown', 'keyup', 'mousemove']) on(t, armed);
     this.win.addEventListener('blur', () => armed({}));
     on('submit', (e) => e.preventDefault());
-    on('mousemove', (e) => { if (e.buttons) return; const b = this.blockOf(this.hit(e.clientX, e.clientY)); if (b && b !== this.hover) { this.hover = b; this.position(); } });
+    on('mousemove', (e) => { if (e.buttons) return; const b = this.hoverAt(e.clientX, e.clientY); if (b && b !== this.hover) { this.hover = b; this.position(); } });
     on('focusin', () => this.updateCurrent());
     on('copy', (e) => this.copy(e)); on('cut', (e) => { if (this.copy(e)) { this.doc.execCommand('delete'); this.commit(); } });
     on('paste', (e) => { if (!/^(INPUT|TEXTAREA)$/.test(e.target.nodeName)) this.paste(e); });
@@ -1112,9 +1140,8 @@ export class Visual {
     if (!hv || this.dragging) { hide(u.addRow, u.addCol, u.handle); return; }
     const r = hv.getBoundingClientRect(), cs = this.win.getComputedStyle(hv);
     const lh = Math.min(parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3, 80);
-    const marker = hv.nodeName === 'LI' ? 22 : 0;
     const y = r.top + dy + (this.isLeaf(hv) && !ATOM.test(hv.nodeName) ? parseFloat(cs.paddingTop) + lh / 2 - 13 : 2);
-    if (r.bottom < 0 || r.top > f.height) hide(u.handle); else box(u.handle, Math.max(2, r.left + dx - 52 - marker), Math.max(2, y));
+    if (r.bottom < 0 || r.top > f.height) hide(u.handle); else box(u.handle, Math.max(2, r.left + dx - HANDLE - markerOf(hv)), Math.max(2, y));
     if (hv.nodeName === 'TABLE') { box(u.addRow, r.left + dx, r.bottom + dy + 3, r.width, 16); box(u.addCol, r.right + dx + 3, r.top + dy, 16, r.height); } else hide(u.addRow, u.addCol);
   }
   hideFloating() { this.bubble.hidden = true; if (this.slash) closePopover(); }
