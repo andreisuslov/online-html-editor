@@ -253,6 +253,12 @@ try { parent.HACKED = 1; } catch {} try { localStorage.x = 1; } catch {}
     const y = (await pv.locator('h2').boundingBox())?.y; assert.ok(y > 0 && y < 800, `preview section link, y=${y}`);
     await pv.locator('#i a').first().evaluate(() => window.scrollTo(0, 0)); await pv.locator('#i a').first().click(); await page.waitForTimeout(400); assert.ok((await pv.locator('h2').boundingBox()).y < 800, 'the same link works twice');
   },
+  async 'page scripts can measure text'(t) {
+    const { page } = t, src = wrap('<div id="d"></div><script>const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), x = document.createElementNS(s.namespaceURI, "text"); s.setAttribute("viewBox", "0 0 400 40"); x.textContent = "Some words to measure"; s.append(x); d.append(s); d.dataset.wide = Math.round(x.getComputedTextLength()) + "/" + (innerWidth > 300);</script>');
+    await t.open(src); await page.waitForFunction(() => window.__editor.visual.body.querySelector('#d').dataset.wide);
+    const [wide, sized] = (await page.evaluate(() => window.__editor.visual.body.querySelector('#d').dataset.wide)).split('/'); assert.ok(+wide > 50 && sized === 'true', `${wide} ${sized}`);
+    await page.click('[data-mode=preview]'); const d = page.frameLocator('.preview iframe').locator('#d[data-wide]'); assert.ok(parseInt(await d.getAttribute('data-wide')) > 50, 'in Preview');
+  },
   async 'tools: replace, clean, format, table, preview, drafts'(t) {
     await t.open(wrap('<p style="color:red">foo <span>bar</span> foo</p>\n<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>'));
     await t.page.click('[aria-label=Tools]'); await t.page.click('.menu-item:has-text("Find and replace")');
@@ -295,7 +301,8 @@ const chromiumOnly = {
 
 const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7) || '';
 async function run(name) {
-  const browser = await pw[name].launch(); let failed = 0;
+  const browser = await pw[name].launch(name === 'chromium' ? { args: ['--site-per-process', '--enable-features=IsolateSandboxedIframes'] } : {}); // isolated frames, as in real Chrome
+  let failed = 0;
   await Promise.all(Object.entries({ ...tests, ...(name === 'chromium' ? chromiumOnly : {}) }).filter(([title]) => title.includes(only)).map(async ([title, fn]) => {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(); page.setDefaultTimeout(8000);
     const errors = []; page.on('pageerror', (e) => { if (!/ResizeObserver|cross-origin/.test(e.message) && !/about:srcdoc/.test(e.stack)) errors.push(e.stack || e.message); });

@@ -69,6 +69,20 @@ function reporter(token, mark) {
   addEventListener('load', start); setTimeout(start, 4000);
 }
 
+/**
+ * Wraps a page for a sandboxed frame. Chrome gives such a frame its own process, and starts the page before the
+ * frame has a size, so scripts that measure text or boxes get zero. This waits for a size, then writes the page.
+ */
+function whenSized(html) {
+  const wait = (page) => {
+    let done = false;
+    const go = () => { if (done) return; done = true; document.open(); document.write(page); document.close(); };
+    const look = () => { if (innerWidth && innerHeight) requestAnimationFrame(() => requestAnimationFrame(go)); else setTimeout(look, 10); };
+    look(); setTimeout(go, 1500);
+  };
+  return `<!DOCTYPE html><script>(${wait})(${JSON.stringify(html).replace(/</g, '\\u003c')})</script>`;
+}
+
 /** Where a script can go so that it runs before the page's own. */
 function headSpot(tree) {
   const html = tree.childNodes.find((n) => n.tagName === 'html'), head = html.childNodes.find((n) => n.tagName === 'head');
@@ -93,7 +107,7 @@ export function previewSource(source) {
     });
   };
   const at = headSpot(parse(source, { sourceCodeLocationInfo: true }));
-  return `${source.slice(0, at)}<script>(${jump})()</script>${source.slice(at)}`;
+  return whenSized(`${source.slice(0, at)}<script>(${jump})()</script>${source.slice(at)}`);
 }
 
 /** The page with every element numbered and the reporter in front of its scripts. */
@@ -134,7 +148,7 @@ export function runScripts(source, stage, canvas, done) {
   };
   const timer = setTimeout(stop, 12000);
   addEventListener('message', hear);
-  frame.srcdoc = html;
+  frame.srcdoc = whenSized(html);
   stage.prepend(frame);
   return stop;
 }
