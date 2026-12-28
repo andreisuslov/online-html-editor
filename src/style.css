@@ -156,3 +156,4 @@ input[type=text], input[type=url], input:not([type]), select { width: 100%; padd
 @media (hover: none) { .doc-row .icon-btn { opacity: 1; } }
 .bubble-font span { max-width: 108px; overflow: hidden; text-overflow: ellipsis; }
 .btn.pick { text-align: left; padding: 4px 8px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.probe { position: absolute; top: 0; left: 56px; border: 0; opacity: 0; pointer-events: none; }

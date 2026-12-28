@@ -1,8 +1,9 @@
-import { parseSource, buildBody, serialize, prepareCanvas, maskNames, splitText, joinText, markMoved, markHelper, isOriginal } from './doc.js';
+import { parseSource, buildBody, serialize, prepareCanvas, maskNames, SHOWN, isShown, isSetByScript, adoptShown, clearShown, splitText, joinText, markMoved, markHelper, isOriginal } from './doc.js';
 import { h, icon, iconButton, menu, popover, closePopover, place, toast, pickFile, dialog, keys } from './ui.js';
 import { TYPES, INSERTS, COLORS, HIGHLIGHTS } from './blocks.js';
 import { cleanPasted, rename, unwrap } from './clean.js';
 import { FONTS, SIZES, firstFamily, hasFont, loadFont, loadSamples, lookUp, withFont, withoutUnused, pageFonts, setPageFont } from './fonts.js';
+import { hasScripts, runScripts, show } from './scripts.js';
 import { codeEditor } from './code.js';
 
 const ATOM = /^(IMG|VIDEO|AUDIO|IFRAME|CANVAS|PICTURE|HR|EMBED|OBJECT)$/;
@@ -14,7 +15,7 @@ const CANVAS_CSS = `
   body { cursor: text; outline: none !important; min-height: 100vh; }
   body * { -webkit-user-select: text !important; user-select: text !important; }
   body *:focus { outline: none; }
-  iframe, embed, object { pointer-events: none; }
+  iframe, embed, object, [data-htmled-shown] { pointer-events: none !important; }
   img, hr { cursor: default; }
   [data-htmled-empty] { position: relative; }
   [data-htmled-empty]::before { content: attr(data-htmled-empty); position: absolute; opacity: .4; pointer-events: none; white-space: nowrap; font-style: normal; }
@@ -92,14 +93,50 @@ export class Visual {
     if (sel) this.restore(sel);
     this.position();
     this.updateCurrent();
+    this.probe(source, this.report ? 1200 : 0);
     return true;
   }
+  // ---------- what the page's scripts add ----------
+  /** Run the page's scripts in a sealed copy and show the result here. */
+  probe(source, delay = 1500) {
+    clearTimeout(this.probeTimer);
+    if (this.scriptsOff || source === this.probed) return;
+    this.probeTimer = setTimeout(() => {
+      this.stopProbe?.(); this.probed = source;
+      if (!hasScripts(source)) { if (this.report) this.display(null); return; }
+      if (this.hiddenPane() || !this.frame) { this.probed = null; return; }
+      this.stopProbe = runScripts(source, this.stage, this.frame, (report, final) => {
+        if (this.dragging || this.composing) { this.probed = null; this.probe(this.baseline); return; }
+        this.display(report);
+        if (!final) return;
+        if (!this.errors) this.errors = new Set(report.errors);
+        const fresh = report.errors.find((e) => !this.errors.has(e));
+        if (fresh) { this.errors.add(fresh); const why = fresh.split('\n')[0]; toast(/^Script error/i.test(why) ? 'The page’s own script now fails.' : `The page’s own script now fails: ${why.slice(0, 120)}`, { label: 'Undo last edit', run: () => this.hooks.history(true) }); }
+      });
+    }, delay);
+  }
+  display(report) {
+    this.report = report;
+    const at = this.capture();
+    show(report, this);
+    if (at) this.restore(at);
+    this.position();
+  }
+  setScripts(on) {
+    this.scriptsOff = !on; this.probed = null; clearTimeout(this.probeTimer); this.stopProbe?.();
+    if (on) this.probe(this.baseline, 0); else this.display(null);
+  }
+  /** Leave only the page's own content, for tools that rewrite it. */
+  bare(run) { clearShown(this.body); run(this.body); this.commit(); if (this.report) this.display(this.report); }
+  destroy() { clearTimeout(this.probeTimer); this.stopProbe?.(); this.bubble.remove(); }
+
   fill(parsed) {
     const { body } = this;
     this.selected = this.hover = null;
     this.suffix = parsed.suffix;
     body.replaceChildren(buildBody(parsed, this.doc));
     if (!body.firstElementChild && !body.textContent.trim()) body.append(el1(this.doc, '<p><br></p>'));
+    if (this.report) show(this.report, this);
     const out = serialize(body, this.prefix, this.suffix);
     this.baseline = out.html; this.ranges = out.ranges;
     this.known = new WeakSet(body.querySelectorAll('*'));
@@ -127,7 +164,7 @@ export class Visual {
     this.tidy();
     const out = serialize(this.body, this.prefix, this.suffix);
     this.ranges = out.ranges;
-    if (out.html !== this.baseline) { this.baseline = out.html; this.hooks.change(out.html, kind); }
+    if (out.html !== this.baseline) { this.baseline = out.html; this.hooks.change(out.html, kind); if (kind === 'edit') this.probe(out.html); }
     this.position();
   }
   later() { clearTimeout(this.timer); this.timer = setTimeout(() => this.commit('typing'), 180); }
@@ -195,7 +232,7 @@ export class Visual {
 
   // ---------- blocks ----------
   isBlock(e) {
-    if (e.nodeType !== 1 || e === this.body) return false;
+    if (e.nodeType !== 1 || e === this.body || e.closest(`[${SHOWN}]`)) return false;
     if (ATOM.test(e.nodeName)) return e.nodeName === 'HR' || ![...e.parentNode.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
     if (/^(TBODY|THEAD|TFOOT|TR|TD|TH|CAPTION|COL|COLGROUP|SUMMARY|BR|SCRIPT|STYLE|TEMPLATE|LINK|META)$/.test(e.nodeName)) return false;
     const d = this.win.getComputedStyle(e).display;
@@ -260,6 +297,7 @@ export class Visual {
   duplicate(e) {
     const c = e.cloneNode(true);
     [c, ...c.querySelectorAll('[id],[data-htmled-id]')].forEach((x) => { x.removeAttribute('id'); x.removeAttribute('data-htmled-id'); });
+    adoptShown(c); // a script finds pictures by place or ID, so it would miss the copy
     this.after(e, c); this.select(c); this.commit();
   }
   removeBlock(e) {
@@ -456,7 +494,7 @@ export class Visual {
     const w = this.doc.createTreeWalker(this.body, 4), parts = [];
     while (w.nextNode()) {
       const n = w.currentNode;
-      if (!r.intersectsNode(n) || full.some((b) => b.contains(n)) || n.parentElement.closest('script,style,svg')) continue;
+      if (!r.intersectsNode(n) || full.some((b) => b.contains(n)) || n.parentElement.closest(`script,style,svg,[${SHOWN}]`)) continue;
       const x = clip(n); if (x.toString().trim()) parts.push([n, x.startOffset, x.endOffset]);
     }
     full.forEach(whole);
@@ -643,7 +681,7 @@ export class Visual {
     const url = h('input', { type: 'text', value: img && !img.src.startsWith('data:') ? img.getAttribute('src') : '', placeholder: 'https://… or images/photo.jpg', 'aria-label': 'Image address' });
     const put = (src) => {
       if (!src) return;
-      if (img) { img.setAttribute('src', src); img.removeAttribute('srcset'); this.commit(); this.select(img); } else { this.insertHTML('<p><img src="" alt="" style="max-width: 100%"></p>'.replace('src=""', () => `src="${src.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`), ref); }
+      if (img) { if (isSetByScript(img, 'src')) toast('The page’s own script sets this picture, so it will put its picture back. Change it in the Code view.'); img.setAttribute('src', src); img.removeAttribute('srcset'); this.commit(); this.select(img); } else { this.insertHTML('<p><img src="" alt="" style="max-width: 100%"></p>'.replace('src=""', () => `src="${src.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`), ref); }
     };
     const d = dialog(img ? 'Replace image' : 'Add an image', [
       h('button', { type: 'button', class: 'btn wide', onclick: async () => { const f = await pickFile('image/*'); if (f) { d.close(); put(await this.imageData(f)); } } }, 'Choose from computer'),
@@ -1007,6 +1045,7 @@ export class Visual {
     // Built in an inert document: page content must never become live in the editor's own document.
     const inert = document.implementation.createHTMLDocument(''), d = inert.createElement('div');
     d.append(inert.importNode(r.cloneContents(), true));
+    d.querySelectorAll(`[${SHOWN}]`).forEach((x) => x.remove());
     d.querySelectorAll('*').forEach((x) => { for (const a of [...x.attributes]) if (/^on|^data-htmled-/i.test(a.name)) x.removeAttribute(a.name); });
     e.clipboardData.setData('text/html', CLIP + d.innerHTML); e.clipboardData.setData('text/plain', this.sel.toString());
     return true;

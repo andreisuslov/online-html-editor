@@ -1,5 +1,6 @@
 import { h, dialog, toast, iconButton } from './ui.js';
 import { CLEANERS } from './clean.js';
+import { attrsOf } from './doc.js';
 
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 
@@ -63,7 +64,7 @@ export function inspector(root, el, { win, commit, close, pickFont, fontName }) 
     const r = h('div', { class: 'attr' }, n, v, iconButton('close', 'Remove attribute', () => { if (old) el.removeAttribute(old); r.remove(); commit(); }));
     return r;
   };
-  const attrs = h('div', {}, [...el.attributes].filter((a) => !a.name.startsWith('data-htmled-') && a.name !== 'style').map((a) => attrRow(a.name, a.value)));
+  const attrs = h('div', {}, attrsOf(el).filter((a) => a.name !== 'style').map((a) => attrRow(a.name, a.value)));
   root.replaceChildren(
     h('header', {}, h('h2', {}, `<${el.localName}>`), iconButton('close', 'Close panel', close)),
     h('h3', {}, 'Text'), text('Size', 'font-size'), choose('Weight', 'font-weight', [['300', 'Light'], ['400', 'Regular'], ['500', 'Medium'], ['600', 'Semibold'], ['700', 'Bold'], ['800', 'Extra bold']]),

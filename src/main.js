@@ -168,7 +168,7 @@ async function docList(current, after) {
 }
 async function home() {
   if (app.doc) { flush(); await persist(); }
-  app.doc = null; closePopover(); ui = {}; if (visual) { visual.bubble.remove(); visual = null; }
+  app.doc = null; closePopover(); ui = {}; if (visual) { visual.destroy(); visual = null; }
   document.title = 'Free Online HTML Editor and Preview Tool';
   const area = h('textarea', { placeholder: '<!DOCTYPE html>\nPaste your HTML here', 'aria-label': 'Paste HTML', spellcheck: false });
   const start = () => { if (area.value.trim()) openDoc({ text: area.value }); else { toast('Paste some HTML first'); area.focus(); } };
@@ -201,7 +201,7 @@ document.addEventListener('drop', async (e) => {
 // ---------- editor ----------
 const button = (name, label, run) => iconButton(name, label, run);
 async function show(doc) {
-  closePopover(); visual?.bubble.remove();
+  closePopover(); visual?.destroy();
   app.doc = doc; app.hist = [{ source: doc.source, kind: 'edit', time: 0 }]; app.at = 0; app.stale = false; app.dirty = false;
   const modes = { visual: 'Visual', split: 'Split', code: 'Code', preview: 'Preview' };
   ui = {
@@ -229,6 +229,7 @@ async function show(doc) {
     change: (source, kind) => { record(source, kind); code.set(source); },
     current: (el) => currentChanged(el), shortcut, files: (f) => openFile(f[0]), replace, history: travel, inspect: () => toggleInspector(true),
   });
+  visual.scriptsOff = localStorage.getItem('galley-scripts') === 'off';
   code = codeEditor(ui.code, {
     doc: doc.source, undo: () => travel(true), redo: () => travel(false), save: () => save(),
     onchange: () => { clearTimeout(codeTimer); codeTimer = setTimeout(() => { codeTimer = null; applyCode(code.value); }, 350); },
@@ -252,7 +253,7 @@ async function setMode(m, first) {
     if (!await visual.render(app.doc.source) && visual.unsupported) { toast('Framesets can only be edited as code.'); return setMode('code'); }
   }
   if (m === 'code') { visual.bubble.hidden = true; code.view.focus(); code.view.requestMeasure(); }
-  visual.position();
+  visual.position(); if (!ui.stage.hidden && visual.baseline) visual.probe(visual.baseline, 300);
 }
 // The preview runs the page's scripts in a sandbox that cannot see the editor or its saved documents.
 function showPreview() { visual.bubble.hidden = true; ui.preview.replaceChildren(h('iframe', { title: 'Preview', sandbox: 'allow-scripts allow-forms allow-popups allow-modals', srcdoc: app.doc.source })); }
@@ -293,13 +294,13 @@ function refreshMeta() {
 // ---------- tools ----------
 async function needVisual() { flush(); if (app.stale) { app.stale = false; await visual.render(app.doc.source); } }
 const pageFonts = async (rect) => { if (ui.stage.hidden) await setMode('visual'); visual.pageFontMenu(rect); };
-const cleanUp = () => cleanDialog(async (fns) => { await needVisual(); const before = app.doc.source.length; fns.forEach((f) => f(visual.body)); visual.commit(); visual.updateCurrent(); const n = before - app.doc.source.length; toast(n > 0 ? `Cleaned up ${n.toLocaleString()} characters` : app.doc.source.length === before ? 'Nothing to clean up' : 'Cleaned up'); });
+const cleanUp = () => cleanDialog(async (fns) => { await needVisual(); const before = app.doc.source.length; visual.bare((body) => fns.forEach((f) => f(body))); visual.updateCurrent(); const n = before - app.doc.source.length; toast(n > 0 ? `Cleaned up ${n.toLocaleString()} characters` : app.doc.source.length === before ? 'Nothing to clean up' : 'Cleaned up'); });
 const findReplace = () => replaceDialog((rules, scope) => {
   flush(); let n = 0;
   const swap = (s) => { for (const [re, to] of rules) { n += (s.match(re) || []).length; s = s.replace(re, to); } return s; };
   if (scope === 'source') { replace(swap(app.doc.source)); return n; }
   if (app.stale) { toast('Open the Visual view first'); return 0; }
-  const w = visual.doc.createTreeWalker(visual.body, 4), all = []; while (w.nextNode()) if (!w.currentNode.parentNode.closest('script,style')) all.push(w.currentNode);
+  const w = visual.doc.createTreeWalker(visual.body, 4), all = []; while (w.nextNode()) if (!w.currentNode.parentNode.closest('script,style,[data-htmled-shown]')) all.push(w.currentNode);
   all.forEach((t) => { const s = swap(t.data); if (s !== t.data) t.data = s; });
   visual.commit(); return n;
 });
@@ -309,6 +310,7 @@ const tools = () => [
   { label: 'Clean up HTML', icon: 'clean', words: 'strip remove styles spans tags', run: cleanUp }, { label: 'Find and replace', icon: 'find', hint: keys('Mod+Shift+H'), run: findReplace },
   { label: 'Format code', icon: 'format', words: 'indent beautify tree', run: format },
   { label: 'Show hidden elements', icon: 'eye', group: 'While editing', words: 'reveal opacity animation', checked: visual.reveal, run: () => visual.setReveal(!visual.reveal) },
+  { label: 'Show what page scripts add', icon: 'image', group: 'While editing', words: 'javascript pictures charts', checked: !visual.scriptsOff, run: () => { visual.setScripts(!!visual.scriptsOff); localStorage.setItem('galley-scripts', visual.scriptsOff ? 'off' : 'on'); } },
   ...(visual.styled ? [] : [{ label: 'Reading style for unstyled pages', icon: 'text', group: 'While editing', checked: !visual.plain, run: () => visual.setPlain(!visual.plain) }]),
   { label: 'Keyboard shortcuts', icon: 'keyboard', group: ' ', run: help },
 ];

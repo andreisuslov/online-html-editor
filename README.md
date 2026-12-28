@@ -21,7 +21,7 @@ Your HTML is never uploaded. There is no server. Opening the font list or using 
 
 ## Limits
 
-- Page scripts don't run while you edit, so content created by JavaScript only appears in Preview. Tailwind's CDN build is allowed because it supplies the page's CSS.
+- Page scripts run in a separate sealed copy, and the pictures, drawings and styles they add are shown while you edit. That content can't be edited in place and is never written to your file. You can turn this off under Tools.
 - Images and stylesheets with relative addresses (`images/photo.jpg`) don't load in the editor, because the browser only has the one file. Their addresses are saved unchanged.
 - Framesets can only be edited as code.
 

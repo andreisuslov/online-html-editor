@@ -40,8 +40,39 @@ export function maskNames(root) {
   return root;
 }
 
-const attrsOf = (el) => [...el.attributes].filter((a) => !a.name.startsWith(PRIVATE) || MASKED[a.name])
-  .map((a) => ({ name: MASKED[a.name] || a.name, value: a.value }));
+// ---------- display-only content, produced by the page's own scripts ----------
+export const SHOWN = PRIVATE + 'shown'; // on elements a script added
+const AS = PRIVATE + 'as';              // on elements a script changed: { name: [value in the file, print of the value shown] }
+export const isShown = (n) => n.nodeType === 1 && n.hasAttribute(SHOWN);
+const print = (v) => `${v.length}:${v.slice(0, 48)}${v.slice(v.length >> 1, (v.length >> 1) + 48)}${v.slice(-48)}`;
+const shownAttrs = (el) => { try { return JSON.parse(el.getAttribute(AS)) || {}; } catch { return {}; } };
+export function setShown(el, name, value) {
+  const all = shownAttrs(el), now = el.getAttribute(name);
+  all[name] = [all[name] && now !== null && print(now) === all[name][1] ? all[name][0] : now, print(value)];
+  el.setAttribute(name, value); el.setAttribute(AS, JSON.stringify(all));
+}
+/** True when a script, not the file, supplies this attribute. */
+export const isSetByScript = (el, name) => { const s = shownAttrs(el)[name], v = el.getAttribute(name); return !!s && v !== null && print(v) === s[1]; };
+/** Keep a script's value as a real one, for copies the script won't find. */
+export function adoptShown(root) { for (const el of [root, ...root.querySelectorAll(`[${AS}]`)]) if (el.localName === 'img') el.removeAttribute(AS); }
+export function clearShown(root) {
+  root.querySelectorAll(`[${SHOWN}]`).forEach((e) => e.remove());
+  for (const el of root.querySelectorAll(`[${AS}]`)) {
+    for (const [name, [original]] of Object.entries(shownAttrs(el))) if (isSetByScript(el, name)) { if (original === null) el.removeAttribute(name); else el.setAttribute(name, original); }
+    el.removeAttribute(AS);
+  }
+}
+
+/** Attributes as they belong in the file. */
+export function attrsOf(el) {
+  const shown = el.hasAttribute(AS) ? shownAttrs(el) : null, out = [];
+  for (const a of el.attributes) {
+    if (a.name.startsWith(PRIVATE) && !MASKED[a.name]) continue;
+    const s = shown?.[a.name];
+    if (s && print(a.value) === s[1]) { if (s[0] !== null) out.push({ name: a.name, value: s[0] }); } else out.push({ name: MASKED[a.name] || a.name, value: a.value });
+  }
+  return out;
+}
 const signature = (el) => JSON.stringify(attrsOf(el).map((a) => [a.name, a.value]));
 
 export function parseSource(source) {
@@ -155,7 +186,7 @@ export function buildBody({ source, end, body }, doc) {
       if (open.toLowerCase().startsWith('<' + n.tagName.toLowerCase())) {
         // The parser drops a newline right after <pre>; keep it.
         if (/^(pre|textarea|listing)$/.test(n.tagName) && source[after] === '\n' && children[0]?.sourceCodeLocation?.startOffset !== after) open += '\n';
-        records.set(el, { open, sig: signature(el), close: l.endTag ? source.slice(l.endTag.startOffset, l.endTag.endOffset) : null });
+        records.set(el, { open, sig: signature(el), empty: !children.length, close: l.endTag ? source.slice(l.endTag.startOffset, l.endTag.endOffset) : null });
       }
     } else if (!l && IMPLIED.has(n.tagName)) records.set(el, { implied: true });
     return el;
@@ -245,6 +276,24 @@ function openTag(el) {
   return `<${el.namespaceURI === HTML ? el.localName : el.tagName}${attrs.join('')}>`;
 }
 
+const openOf = (el) => { const rec = records.get(el); return rec?.open && rec.sig === signature(el) ? rec.open : openTag(el); };
+const counted = () => { const seen = new Map(); return (open) => { const n = (seen.get(open) || 0) + 1; seen.set(open, n); return `${n} ${open}`; }; };
+/** Names every element by its start tag and how many equal tags came before it, in the parsed source... */
+export function keysOf(body, source) {
+  const key = counted(), out = [];
+  const walk = (parent) => { for (const n of parent.childNodes) { if (!n.tagName) continue; const l = n.sourceCodeLocation?.startTag; if (l) out.push([key(source.slice(l.startOffset, l.endOffset)), n]); walk(n); } };
+  walk(body);
+  return out;
+}
+/** ...and in the live page, so results for one find their place in the other. */
+export function liveKeys(root) {
+  const key = counted(), out = new Map();
+  const walk = (parent) => { for (const n of parent.children) { if (isShown(n)) continue; if (!records.get(n)?.implied || attrsOf(n).length) out.set(key(openOf(n).replace(/(<(?:pre|textarea|listing)\b[^]*>)\n$/i, '$1')), n); walk(n); } };
+  walk(root);
+  return out;
+}
+const nextReal = (n) => { let x = n.nextSibling; while (x && isShown(x)) x = x.nextSibling; return x; };
+
 function indentFor(node) {
   if (!node.parentNode) return '\n';
   for (const s of node.parentNode.childNodes) {
@@ -262,7 +311,7 @@ export function serialize(root, prefix = '', suffix = '') {
   const walk = (node, inPre) => {
     const rec = records.get(node);
     if (node.nodeType === 8) return put(rec?.value === node.data ? rec.raw : `<!--${node.data}-->`);
-    if (node.nodeType !== 1 && node.nodeType !== 3) return;
+    if ((node.nodeType !== 1 && node.nodeType !== 3) || isShown(node)) return;
     const name = node.localName;
     if (!inPre && BLOCKISH.has(name) && (!rec || moved.has(node)) && node.parentNode &&
       (!node.previousSibling || node.previousSibling.nodeType === 1)) put(indentFor(node));
@@ -274,10 +323,12 @@ export function serialize(root, prefix = '', suffix = '') {
       const children = (name === 'template' && node.content ? node.content : node).childNodes;
       if (!implied) put(same ? rec.open : openTag(node));
       const pre = inPre || name === 'pre' || name === 'textarea';
-      for (const c of children) walk(c, pre);
+      // Firefox puts a line break into empty cells by itself.
+      const filler = rec?.empty && children.length === 1 && children[0].nodeName === 'BR' && !records.has(children[0]);
+      if (!filler) for (const c of children) walk(c, pre);
       const foreign = node.namespaceURI !== HTML;
       const noClose = foreign ? same && rec.open.endsWith('/>') && !children.length : VOID.has(name);
-      const omitted = rec?.next !== undefined && !moved.has(node) && node.nextSibling === rec.next && (!rec.next || records.has(rec.next));
+      const omitted = rec?.next !== undefined && !moved.has(node) && nextReal(node) === rec.next && (!rec.next || records.has(rec.next));
       if (!rec && !pre && BLOCKISH.has(node.lastChild?.localName)) put(indentFor(node));
       if (!implied && !noClose && !omitted) put(rec?.close ?? `</${foreign ? node.tagName : name}>`);
     }

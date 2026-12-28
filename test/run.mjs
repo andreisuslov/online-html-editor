@@ -196,6 +196,44 @@ const tests = {
     await t.open('<p>Bare</p>'); await t.select('p', 0, 4); await page.click('.bubble [aria-label=Font]'); await pick('Inter');
     assert.match(await t.src(), new RegExp(`^${link('Inter').replace(/[?+.]/g, '\\$&')}\n<p style="font-family: Inter, sans-serif;?">Bare</p>$`));
   },
+  async 'content added by page scripts is shown but never saved'(t) {
+    const { page } = t, gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    const src = `<!DOCTYPE html>
+<html><head><title>t</title></head>
+<body>
+<p id="intro">Hello</p>
+<div id="a"><img width=90 alt="A"></div>
+<div id="b"><img width=90 alt="B"></div>
+<ul id="u"><li>one<li>two</ul>
+<table><tr><th></th><th>x</th></tr></table>
+<canvas id=c width=20 height=20></canvas><b id="n"></b>
+<script>
+for (const id of ['a', 'b']) { document.querySelector('#' + id + ' img').src = '${gif}'; }
+const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 9 9'); s.setAttribute('onload', 'try { top.HACKED=1 } catch {}'); s.innerHTML = '<text>Note</text>'; document.getElementById('a').append(s);
+u.append(document.createElement('li')); u.lastChild.textContent = 'three'; n.textContent = '42';
+const css = document.createElement('style'); css.textContent = '#intro { color: rgb(1, 2, 3) }'; document.head.append(css);
+c.getContext('2d').fillRect(0, 0, 20, 20);
+try { parent.HACKED = 1; } catch {} try { localStorage.x = 1; } catch {}
+</script>
+</body></html>
+`;
+    await t.open(src); const c = t.canvas(), ready = () => page.waitForFunction(() => { const b = window.__editor.visual.body; return [...b.querySelectorAll('img')].every((i) => i.naturalWidth === 1) && b.querySelector('#a svg'); });
+    await ready();
+    assert.equal(await c.locator('#u li').count(), 3); assert.equal(await c.locator('#n').textContent(), '42');
+    assert.equal(await page.evaluate(() => { const v = window.__editor.visual; return v.win.getComputedStyle(v.body.querySelector('#intro')).color; }), 'rgb(1, 2, 3)');
+    await page.waitForFunction(() => window.__editor.visual.body.querySelector('canvas').getContext('2d').getImageData(5, 5, 1, 1).data[3] === 255);
+    assert.equal(await page.evaluate(() => window.HACKED), undefined);
+    await t.caret('#intro', 5); await t.type('!'); assert.equal(await t.src(), src.replace('>Hello', '>Hello!'));
+    await t.key('Mod+z'); assert.equal(await t.src(), src); await ready();
+    await t.drag('#b', '#intro', 0.5, 0.1); assert.ok(!(await t.src()).includes('<svg') && !(await t.src()).includes('src="data')); await ready();
+    await t.key('Mod+z'); await page.waitForTimeout(1900); // let the sealed copy finish once, to learn which errors are old
+    await page.click('[aria-label=Tools]'); await page.click('.menu-item:has-text("Clean up")'); await page.click('dialog .primary'); await page.waitForTimeout(100);
+    assert.ok(!/<svg|src="data|htmled/.test(await t.src())); await t.key('Mod+z');
+    await page.waitForFunction(() => window.__editor.visual.errors);
+    await page.evaluate(() => { const v = window.__editor.visual; v.removeBlock(v.body.querySelector('#a')); });
+    await page.waitForSelector('.toast:has-text("script now fails")'); await page.click('.toast button'); assert.equal(await t.src(), src); await ready();
+    await page.click('[aria-label=Tools]'); await page.click('.menu-item:has-text("page scripts add")'); assert.equal(await c.locator('#a svg').count(), 0); assert.equal(await t.src(), src);
+  },
   async 'tools: replace, clean, format, table, preview, drafts'(t) {
     await t.open(wrap('<p style="color:red">foo <span>bar</span> foo</p>\n<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>'));
     await t.page.click('[aria-label=Tools]'); await t.page.click('.menu-item:has-text("Find and replace")');
@@ -240,7 +278,7 @@ async function run(name) {
   const browser = await pw[name].launch(); let failed = 0;
   await Promise.all(Object.entries({ ...tests, ...(name === 'chromium' ? chromiumOnly : {}) }).map(async ([title, fn]) => {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(); page.setDefaultTimeout(8000);
-    const errors = []; page.on('pageerror', (e) => { if (!/ResizeObserver/.test(e.message)) errors.push(e.stack || e.message); });
+    const errors = []; page.on('pageerror', (e) => { if (!/ResizeObserver|cross-origin/.test(e.message) && !/about:srcdoc/.test(e.stack)) errors.push(e.stack || e.message); });
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     const point = (sel, a, b) => page.evaluate(([sel, a, b]) => { const v = window.__editor.visual, e = v.doc.querySelector(sel); v.selected = null; v.focus(); v.sel.setBaseAndExtent(...v.pointAt(e, a), ...v.pointAt(e, b)); v.updateCurrent(); }, [sel, a, b]);
     const box = async (sel) => { const l = t.canvas().locator(sel).first(); await l.scrollIntoViewIfNeeded(); return l.boundingBox(); };
