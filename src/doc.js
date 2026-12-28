@@ -237,6 +237,8 @@ export function canvasShell(prefix) {
   // This markup is parsed a second time, with scripting on. Keep only elements that read the same both ways:
   // <noscript>, for one, turns into raw text and can release tags hidden in its attributes.
   for (const n of [...d.head.childNodes]) if (!/^(STYLE|LINK|BASE|META|TITLE|SCRIPT)$/.test(n.nodeName)) n.remove();
+  // <html> is parsed before the policy below applies, so its event handlers have to go.
+  for (const e of d.querySelectorAll('*')) for (const a of [...e.attributes]) if (/^on/i.test(a.name)) e.removeAttribute(a.name);
   const nonce = crypto.randomUUID().replaceAll('-', '');
   const tw = /^https:\/\/(cdn\.tailwindcss\.com\/?[\w.-]*(\?plugins=[\w,@.-]*)?|cdn\.jsdelivr\.net\/npm\/@tailwindcss\/browser(@[\w.-]+)?(\/[\w./-]*)?)$/;
   let tailwind = false, config = null;

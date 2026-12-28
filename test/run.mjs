@@ -148,6 +148,9 @@ const tests = {
     await t.open(hidden); await t.page.waitForTimeout(500); assert.ok(!(await state())[3].includes('icon.svg'), 'hidden redirect fired');
     assert.equal(await t.page.evaluate(() => window.__galley.visual.doc.querySelectorAll('meta[http-equiv=refresh]').length), 0, 'hidden redirect present');
     await t.caret('p', 2); await t.type('!'); assert.equal(await t.src(), hidden.replace('Hi', 'Hi!'));
+    const root = '<html onclick="top.HACKED=1" onmousemove="top.HACKED=1"><head onclick="top.HACKED=1"><title>t</title></head><body onclick="top.HACKED=1" onkeydown="top.HACKED=1"><p onclick="top.HACKED=1">Hi</p></body></html>';
+    await t.open(root); await t.canvas().locator('p').click(); await t.caret('p', 2); await t.type('!');
+    assert.equal((await state())[0], undefined, 'root event handler ran'); assert.equal(await t.src(), root.replace('Hi', 'Hi!'));
     for (const bad of ['{}; top.HACKED = 1', '{ a: (top.HACKED = 1) }', '{ a: `${top.HACKED = 1}` }']) { await t.open(cfg(bad)); await t.page.waitForTimeout(100); s = await state(); assert.equal(s[0], undefined, bad); assert.equal(s[2], undefined, bad); }
   },
   async 'tools: replace, clean, format, table, preview, drafts'(t) {
