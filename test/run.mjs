@@ -1,4 +1,4 @@
-// Drives the built editor in real browsers. Usage: node test/run.mjs [chromium|webkit|firefox ...]
+// Drives the built editor in real browsers. Usage: node test/run.mjs [chromium|webkit|firefox ...] [--only=words from a test title]
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
@@ -234,6 +234,25 @@ try { parent.HACKED = 1; } catch {} try { localStorage.x = 1; } catch {}
     await page.waitForSelector('.toast:has-text("script now fails")'); await page.click('.toast button'); assert.equal(await t.src(), src); await ready();
     await page.click('[aria-label=Tools]'); await page.click('.menu-item:has-text("page scripts add")'); assert.equal(await c.locator('#a svg').count(), 0); assert.equal(await t.src(), src);
   },
+  async 'following links'(t) {
+    const { page } = t, fill = '<p>text</p>\n'.repeat(60);
+    const src = wrap(`<p id="i"><a href="#caf%C3%A9">Section</a> and <a class="d" href="#deep">Deep</a> and <a class="w" href="https://example.com/x">Web</a> and <a class="r" href="other.html">File</a> and <a class="m" href="#nope">Gone</a></p>\n${fill}<h2 id="café">Target</h2>\n${fill}<details><summary>More</summary><p id="deep">Inside</p></details>\n${fill}`);
+    await page.context().route('https://example.com/**', (r) => r.fulfill({ body: 'ok' }));
+    await t.open(src); const c = t.canvas(), mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+    const seen = (sel) => page.waitForFunction((x) => { const v = window.__editor.visual, r = v.body.querySelector(x).getBoundingClientRect(); return r.top > -5 && r.top < v.win.innerHeight - 20; }, sel);
+    const top = () => page.evaluate(() => window.__editor.visual.win.scrollTo(0, 0));
+    const click = (sel) => c.locator(sel).first().click({ modifiers: [mod] }); let tabs = 0; page.context().on('page', () => { tabs++; });
+    await click('#i a'); await seen('h2'); assert.equal(await page.evaluate(() => window.__editor.visual.current.localName), 'h2');
+    await top(); await page.waitForTimeout(100); await click('.d'); await seen('#deep'); assert.equal(tabs, 0);
+    await top(); await page.waitForTimeout(700); await click('.m'); await page.waitForSelector('.toast:has-text("no section")'); await click('.r'); await page.waitForSelector('.toast:has-text("another file")'); assert.equal(tabs, 0);
+    const [tab] = await Promise.all([page.context().waitForEvent('page'), click('.w')]); assert.equal(tab.url().replace('about:blank', 'https://example.com/x'), 'https://example.com/x'); await tab.close();
+    await c.locator('#i a').first().click(); await page.click('.bubble-link'); await seen('h2'); // a plain click shows the bar
+    await top(); await page.waitForTimeout(700); await t.caret('#i a', 2); await t.key('Alt+Enter'); await seen('h2');
+    assert.equal(await t.src(), src, 'following links changes nothing');
+    await page.click('[data-mode=preview]'); const pv = page.frameLocator('.preview iframe'); await pv.locator('#i a').first().click(); await page.waitForTimeout(500);
+    const y = (await pv.locator('h2').boundingBox())?.y; assert.ok(y > 0 && y < 800, `preview section link, y=${y}`);
+    await pv.locator('#i a').first().evaluate(() => window.scrollTo(0, 0)); await pv.locator('#i a').first().click(); await page.waitForTimeout(400); assert.ok((await pv.locator('h2').boundingBox()).y < 800, 'the same link works twice');
+  },
   async 'tools: replace, clean, format, table, preview, drafts'(t) {
     await t.open(wrap('<p style="color:red">foo <span>bar</span> foo</p>\n<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>'));
     await t.page.click('[aria-label=Tools]'); await t.page.click('.menu-item:has-text("Find and replace")');
@@ -274,9 +293,10 @@ const chromiumOnly = {
   },
 };
 
+const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7) || '';
 async function run(name) {
   const browser = await pw[name].launch(); let failed = 0;
-  await Promise.all(Object.entries({ ...tests, ...(name === 'chromium' ? chromiumOnly : {}) }).map(async ([title, fn]) => {
+  await Promise.all(Object.entries({ ...tests, ...(name === 'chromium' ? chromiumOnly : {}) }).filter(([title]) => title.includes(only)).map(async ([title, fn]) => {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(); page.setDefaultTimeout(8000);
     const errors = []; page.on('pageerror', (e) => { if (!/ResizeObserver|cross-origin/.test(e.message) && !/about:srcdoc/.test(e.stack)) errors.push(e.stack || e.message); });
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -295,7 +315,7 @@ async function run(name) {
   }));
   await browser.close(); return failed;
 }
-const picked = process.argv.slice(2);
+const picked = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const failures = await Promise.all((picked.length ? picked : ['chromium', 'webkit', 'firefox']).map(run));
 server.close();
 process.exit(failures.some(Boolean) ? 1 : 0);

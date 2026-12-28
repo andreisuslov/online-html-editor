@@ -69,6 +69,33 @@ function reporter(token, mark) {
   addEventListener('load', start); setTimeout(start, 4000);
 }
 
+/** Where a script can go so that it runs before the page's own. */
+function headSpot(tree) {
+  const html = tree.childNodes.find((n) => n.tagName === 'html'), head = html.childNodes.find((n) => n.tagName === 'head');
+  const doctype = tree.childNodes.find((n) => n.nodeName === '#documentType');
+  return head?.sourceCodeLocation?.startTag?.endOffset ?? html.sourceCodeLocation?.startTag?.endOffset ?? doctype?.sourceCodeLocation?.endOffset ?? 0;
+}
+
+/** The page as shown in Preview. In an embedded page, "#section" links would load the editor's address, so they are handled here. */
+export function previewSource(source) {
+  const jump = () => {
+    document.currentScript.remove();
+    addEventListener('click', (e) => {
+      const a = e.target.closest && e.target.closest('a[href]'), href = a && a.getAttribute('href').trim();
+      if (!href || href[0] !== '#' || e.defaultPrevented) return;
+      e.preventDefault();
+      const before = location.hash;
+      location.hash = href;
+      if (location.hash !== before) return;
+      let id = href.slice(1); try { id = decodeURIComponent(id); } catch { /* use it as written */ }
+      const target = document.getElementById(id) || document.getElementsByName(id)[0]; // the same link again
+      if (target) target.scrollIntoView(); else if (!id) scrollTo(0, 0);
+    });
+  };
+  const at = headSpot(parse(source, { sourceCodeLocationInfo: true }));
+  return `${source.slice(0, at)}<script>(${jump})()</script>${source.slice(at)}`;
+}
+
 /** The page with every element numbered and the reporter in front of its scripts. */
 function instrument(source, token) {
   const tree = parse(source, { sourceCodeLocationInfo: true });
@@ -81,8 +108,7 @@ function instrument(source, token) {
   };
   for (const n of head?.childNodes || []) if (n.tagName) tag(n, null);
   for (const [key, n] of keysOf(body, source)) tag(n, key);
-  const doctype = tree.childNodes.find((n) => n.nodeName === '#documentType');
-  const at = head?.sourceCodeLocation?.startTag?.endOffset ?? html.sourceCodeLocation?.startTag?.endOffset ?? doctype?.sourceCodeLocation?.endOffset ?? 0;
+  const at = headSpot(tree);
   inserts.set(at, `<script ${MARK}="x">(${reporter})(${JSON.stringify(token)}, ${JSON.stringify(MARK)})</script>${inserts.get(at) || ''}`);
   let out = '', from = 0;
   for (const [pos, text] of [...inserts].sort((a, b) => a[0] - b[0])) { out += source.slice(from, pos) + text; from = pos; }

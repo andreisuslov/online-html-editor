@@ -11,6 +11,7 @@ Most visual editors convert your page into their own format and rewrite it on th
 - **Blocks.** Press `/` to insert headings, lists, to-dos, toggles, callouts, code, tables, columns, images, embeds, buttons, custom HTML or placeholder text. Drag the handle to move a block, or click it for more actions.
 - **Text.** Select text for the formatting toolbar. Markdown shortcuts work while you type (`#`, `-`, `1.`, `[]`, `>`, `**bold**`).
 - **Fonts.** Change the font or size of selected words, a block, or the whole page. Pick a built-in font or any Google Font; the link it needs is added to your file.
+- **Links.** Cmd-click (Mac) or Ctrl-click (Windows, Linux) follows a link. Links to a section jump to it.
 - **Code.** The Split view keeps the page and its source in sync. Undo covers both.
 - **Style panel.** Edit size, color, spacing, borders and any attribute of the selected element.
 - **Preview.** Runs the page with its scripts, at desktop, tablet or phone width.

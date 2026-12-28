@@ -2,6 +2,7 @@ import './style.css';
 import beautify from 'js-beautify';
 import { Visual } from './visual.js';
 import { codeEditor } from './code.js';
+import { previewSource } from './scripts.js';
 import * as store from './store.js';
 import { cleanPasted } from './clean.js';
 import { h, icon, iconButton, menu, dialog, toast, pickFile, keys, closePopover } from './ui.js';
@@ -256,7 +257,7 @@ async function setMode(m, first) {
   visual.position(); if (!ui.stage.hidden && visual.baseline) visual.probe(visual.baseline, 300);
 }
 // The preview runs the page's scripts in a sandbox that cannot see the editor or its saved documents.
-function showPreview() { visual.bubble.hidden = true; ui.preview.replaceChildren(h('iframe', { title: 'Preview', sandbox: 'allow-scripts allow-forms allow-popups allow-modals', srcdoc: app.doc.source })); }
+function showPreview() { visual.bubble.hidden = true; ui.preview.replaceChildren(h('iframe', { title: 'Preview', sandbox: 'allow-scripts allow-forms allow-popups allow-modals', srcdoc: previewSource(app.doc.source) })); }
 
 let shownFor;
 function currentChanged(el) {
@@ -321,7 +322,7 @@ const exports = () => [
 ];
 const help = () => dialog('Keyboard shortcuts', h('div', { class: 'short' }, [
   ['Insert a block', '/'], ['Select the current block, then its parent', 'Esc'], ['Block options', keys('Mod+/')], ['Move block', keys('Mod+Shift+↑') + ' ' + keys('Mod+Shift+↓')], ['Duplicate block', keys('Mod+D')],
-  ['Text, headings 1 to 3', keys('Mod+Alt+0') + ' to 3'], ['Bold, italic, underline', keys('Mod+B') + ' ' + keys('Mod+I') + ' ' + keys('Mod+U')], ['Inline code', keys('Mod+E')], ['Link selected text', keys('Mod+K')], ['Open a link in the page', mod() + '-click'],
+  ['Text, headings 1 to 3', keys('Mod+Alt+0') + ' to 3'], ['Bold, italic, underline', keys('Mod+B') + ' ' + keys('Mod+I') + ' ' + keys('Mod+U')], ['Inline code', keys('Mod+E')], ['Link selected text', keys('Mod+K')], ['Follow a link', mod() + '-click'], ['Follow the link at the cursor', keys('Alt+Enter')],
   ['Command list (nothing selected)', keys('Mod+K')], ['Find and replace', keys('Mod+Shift+H')], ['Line break', 'Shift Enter'], ['Leave a code block', keys('Mod+Enter')], ['Save', keys('Mod+S')], ['Undo, redo', keys('Mod+Z') + ' ' + keys('Mod+Shift+Z')],
 ].flatMap(([a, b]) => [h('span', {}, a), h('kbd', {}, b)])));
 const mod = () => keys('Mod');

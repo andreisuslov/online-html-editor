@@ -1,4 +1,4 @@
-import { parseSource, buildBody, serialize, prepareCanvas, maskNames, SHOWN, isShown, isSetByScript, adoptShown, clearShown, splitText, joinText, markMoved, markHelper, isOriginal } from './doc.js';
+import { parseSource, buildBody, serialize, prepareCanvas, maskNames, SHOWN, isShown, isSetByScript, setShown, adoptShown, clearShown, splitText, joinText, markMoved, markHelper, isOriginal } from './doc.js';
 import { h, icon, iconButton, menu, popover, closePopover, place, toast, pickFile, dialog, keys } from './ui.js';
 import { TYPES, INSERTS, COLORS, HIGHLIGHTS } from './blocks.js';
 import { cleanPasted, rename, unwrap } from './clean.js';
@@ -17,6 +17,7 @@ const CANVAS_CSS = `
   body *:focus { outline: none; }
   iframe, embed, object, [data-htmled-shown] { pointer-events: none !important; }
   img, hr { cursor: default; }
+  [data-htmled-follow] a, [data-htmled-follow] a * { cursor: pointer !important; }
   [data-htmled-empty] { position: relative; }
   [data-htmled-empty]::before { content: attr(data-htmled-empty); position: absolute; opacity: .4; pointer-events: none; white-space: nowrap; font-style: normal; }
   ::selection { background: rgba(20, 119, 181, .28); }`;
@@ -31,7 +32,7 @@ const READER_CSS = `
 const REVEAL_CSS = 'body * { opacity: 1 !important; visibility: visible !important; animation: none !important; transition: none !important; }';
 
 const el1 = (doc, html) => { const t = doc.createElement('template'); t.innerHTML = html; t.content.querySelectorAll('meta[http-equiv]').forEach((m) => m.remove()); return doc.importNode(maskNames(t.content), true); };
-const openLink = (a) => { if (/^(https?|mailto|tel):/i.test(a.href)) window.open(a.href, '_blank', 'noopener'); };
+const hrefOf = (a) => (a.getAttribute('href') ?? a.getAttribute('xlink:href') ?? '').trim();
 const next = (el) => el.nextElementSibling;
 const textLen = (n) => n.textContent.length;
 
@@ -427,6 +428,37 @@ export class Visual {
     this.commit(); if (this.selected?.nodeName === 'IMG') this.imageBar(this.selected);
   }
   linkAtCaret() { const n = this.range?.startContainer; return (n?.nodeType === 1 ? n : n?.parentElement)?.closest('a[href]'); }
+  /** Follow a link the way editors do: sections scroll into view, web addresses open in a new tab. */
+  follow(a) {
+    const href = hrefOf(a);
+    if (href.startsWith('#')) return this.goTo(href.slice(1));
+    if (!/^([a-z][a-z\d+.-]*:|\/\/)/i.test(href) && !/^https?:/i.test(this.head.querySelector('base[href]')?.getAttribute('href') || '')) return toast(`“${href}” is another file next to this page, so it can’t be opened from here.`);
+    let url; try { url = new URL(href, this.doc.baseURI); } catch { return toast('This link’s address is not valid.'); }
+    if (/^(https?|mailto|tel):$/.test(url.protocol)) window.open(url.href, '_blank', 'noopener'); else toast('This kind of link can’t be opened from the editor.');
+  }
+  goTo(hash) {
+    let id = hash; try { id = decodeURIComponent(hash); } catch { /* use it as written */ }
+    const named = (v) => [...this.body.querySelectorAll('[id],[name],[data-htmled-id]')].find((e) => e.id === v || e.getAttribute('data-htmled-id') === v) || [...this.body.querySelectorAll('a[name]')].find((e) => e.getAttribute('name') === v);
+    const target = id && (named(hash) || named(id));
+    this.bubble.hidden = true; this.linkBarFor = null;
+    if (!target) { if (!id || id.toLowerCase() === 'top') return this.win.scrollTo({ top: 0, behavior: 'smooth' }); return toast(`This page has no section with the ID “${id}”`); }
+    for (let d = target.closest('details'); d; d = d.parentElement.closest('details')) if (!d.open) setShown(d, 'open', ''); // opened for viewing only
+    this.caret(target); this.selected = null;
+    const far = Math.abs(target.getBoundingClientRect().top) > 2 * this.win.innerHeight;
+    target.scrollIntoView({ block: 'start', behavior: far || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    this.flash = this.isLeaf(target) ? target : target.querySelector('h1,h2,h3,h4,h5,h6') || target; clearTimeout(this.flashTimer); this.flashTimer = setTimeout(() => { this.flash = null; this.position(); }, 1600); this.position();
+  }
+  /** The small bar under a clicked link. */
+  linkBar(a) {
+    const href = hrefOf(a), section = href.startsWith('#');
+    this.bubble.replaceChildren(
+      h('button', { type: 'button', class: 'bubble-type bubble-link', title: `${href}\n${keys('Mod')}-click follows a link directly`, onclick: () => this.follow(a) }, icon(section ? 'down' : 'open', 16), h('span', {}, section ? `Go to ${href}` : href)),
+      h('button', { type: 'button', class: 'bubble-type', onclick: () => this.linkPopover() }, 'Edit link'),
+      iconButton('unlink', 'Remove link', () => { this.linkBarFor = null; this.bubble.hidden = true; const at = this.capture(); unwrap(a); this.restore(at); this.commit(); }));
+    this.bubble.hidden = false;
+    const all = [...a.getClientRects()], r = all.at(-1) || a.getBoundingClientRect();
+    place(this.bubble, this.toPage(r), { gap: 6 });
+  }
   linkPopover() {
     const img = this.selected?.nodeName === 'IMG' ? this.selected : null;
     const a = img ? img.closest('a') : this.linkAtCaret();
@@ -454,7 +486,7 @@ export class Visual {
       h('label', { class: 'check' }, tab, 'Open in new tab'),
       h('div', { class: 'row' }, h('button', { class: 'btn primary' }, a ? 'Update link' : 'Add link'),
         a && h('button', { type: 'button', class: 'btn', onclick: () => { url.value = ''; apply(); } }, 'Remove'),
-        a && h('button', { type: 'button', class: 'btn', onclick: () => openLink(a) }, 'Open'))), rect);
+        a && h('button', { type: 'button', class: 'btn', onclick: () => { closePopover(); this.follow(a); } }, 'Open'))), rect);
     url.focus(); url.select();
   }
   colorPopover(anchor) {
@@ -554,7 +586,9 @@ export class Visual {
 
   // ---------- floating toolbar ----------
   showBubble() {
-    const r = this.range;
+    const r = this.range, link = r?.collapsed && !this.selected && !this.hiddenPane() && this.linkAtCaret();
+    if (link && link === this.linkBarFor) return this.linkBar(link);
+    this.linkBarFor = null;
     if (!r || r.collapsed || this.selected || !r.toString().trim() || this.mouseDown || this.hiddenPane()) { if (!this.selected) this.bubble.hidden = true; return; }
     const on = (c) => { try { return this.doc.queryCommandState(c); } catch { return false; } };
     const block = this.caretBlock(), type = TYPES.find((t) => t.type === this.typeOf(block));
@@ -898,6 +932,7 @@ export class Visual {
       if (e.shiftKey && cur && k === 'arrowup') return stop(() => this.shift(cur, -1));
       if (e.shiftKey && cur && k === 'arrowdown') return stop(() => this.shift(cur, 1));
     }
+    if (e.altKey && !mod && e.key === 'Enter' && this.linkAtCaret()) return stop(() => this.follow(this.linkAtCaret()));
     if (mod && e.altKey && /^Digit\d$/.test(e.code)) { const t = ['p', 'h1', 'h2', 'h3', 'todo', 'ul', 'ol', 'details', 'pre', 'blockquote'][+e.code[5]]; return stop(() => this.turnInto(t)); }
     if (!this.range || e.isComposing) return;
     const node = this.range.startContainer, inPre = (node.nodeType === 1 ? node : node.parentElement).closest('pre');
@@ -912,6 +947,7 @@ export class Visual {
   }
   input(e) {
     if (this.composing) return;
+    if (this.linkBarFor) { this.linkBarFor = null; this.bubble.hidden = true; }
     if (/^delete/.test(e.inputType || '')) { // browsers add styled spans when they join blocks
       const at = this.capture();
       const junk = [...this.body.querySelectorAll('span[style],font')].filter((s) => !this.known.has(s) && !isOriginal(s));
@@ -1007,11 +1043,11 @@ export class Visual {
       const t = this.hit(e.clientX, e.clientY);
       if (t && ATOM.test(t.nodeName) && t.nodeName !== 'VIDEO' && t.nodeName !== 'AUDIO') { e.preventDefault(); this.mouseDown = false; this.select(t); } else if (this.selected) { this.selected = null; this.position(); }
     });
-    const up = () => { if (this.mouseDown) { this.mouseDown = false; setTimeout(() => this.showBubble()); } };
+    const up = (e) => { if (this.mouseDown) { this.mouseDown = false; setTimeout(() => { if (!e.metaKey && !e.ctrlKey && e.button === 0) this.linkBarFor = this.linkAtCaret(); this.showBubble(); }); } };
     on('mouseup', up); addEventListener('mouseup', up);
     on('click', (e) => {
       const t = e.target, a = t.closest?.('a');
-      if (a) { e.preventDefault(); if (e.metaKey || e.ctrlKey) openLink(a); }
+      if (a) { e.preventDefault(); if (e.metaKey || e.ctrlKey) this.follow(a); }
       if (t.closest?.('summary') && e.offsetX > 22) e.preventDefault(); else if (t.closest?.('summary')) setTimeout(() => this.commit());
       if (t.nodeName === 'INPUT' && t.type === 'checkbox') { t.toggleAttribute('checked', t.checked); this.commit(); }
       if (t === this.body || t === doc.documentElement) { // clicking the empty area below the content
@@ -1021,6 +1057,10 @@ export class Visual {
         }
       }
     });
+    on('auxclick', (e) => { const a = e.button === 1 && e.target.closest?.('a'); if (a) { e.preventDefault(); this.follow(a); } });
+    const armed = (e) => this.doc.documentElement.toggleAttribute('data-htmled-follow', !!(e.metaKey || e.ctrlKey)); // links show a hand while the key is down
+    for (const t of ['keydown', 'keyup', 'mousemove']) on(t, armed);
+    this.win.addEventListener('blur', () => armed({}));
     on('submit', (e) => e.preventDefault());
     on('mousemove', (e) => { if (e.buttons) return; const b = this.blockOf(this.hit(e.clientX, e.clientY)); if (b && b !== this.hover) { this.hover = b; this.position(); } });
     on('focusin', () => this.updateCurrent());
@@ -1067,6 +1107,7 @@ export class Visual {
     if (this.hover && !this.hover.isConnected) this.hover = null;
     if (this.selected) { const r = this.selected.getBoundingClientRect(); box(u.outline, r.left + dx - 3, r.top + dy - 3, r.width + 6, r.height + 6); } else hide(u.outline);
     if (this.selected?.nodeName === 'IMG') { const r = this.selected.getBoundingClientRect(); box(u.grip, r.right + dx - 7, r.bottom + dy - 7); } else hide(u.grip);
+    if (this.flash?.isConnected) { const r = this.flash.getBoundingClientRect(); box(u.hover, r.left + dx - 5, r.top + dy - 4, r.width + 10, r.height + 8); } else hide(u.hover);
     const hv = this.hover;
     if (!hv || this.dragging) { hide(u.addRow, u.addCol, u.handle); return; }
     const r = hv.getBoundingClientRect(), cs = this.win.getComputedStyle(hv);
