@@ -167,7 +167,10 @@ const tests = {
   },
   async 'fonts for words, blocks and the whole page'(t) {
     const { page } = t;
-    await page.route('https://fonts.googleapis.com/**', (r) => r.fulfill({ status: /Nope/i.test(r.request().url()) ? 400 : 200, contentType: 'text/css', headers: { 'access-control-allow-origin': '*' }, body: /comic/i.test(r.request().url()) ? "@font-face { font-family: 'Comic Neue'; src: local(x) }" : '' }));
+    await page.route('https://fonts.googleapis.com/**', (r) => { // like Google: case-sensitive, and errors carry no CORS header
+      const u = r.request().url(), bad = /family=[a-z]|Nope|NOPE|Ibm/.test(u);
+      return r.fulfill({ status: bad ? 400 : 200, contentType: 'text/css', headers: bad ? {} : { 'access-control-allow-origin': '*' }, body: '' });
+    });
     const s0 = wrap('<h1 class="a">Title</h1>\n<p>Hello &mdash; world</p>\n<div class="c"><p>In</p></div>').replace('</style>', '</style>\n<style>.a{font-family:Impact}</style>\n');
     const link = (n) => `<link rel="stylesheet" href="https://fonts.googleapis.com/css?family=${n}:400,400i,700,700i&amp;display=swap">`;
     const pick = async (name) => { await page.fill('.menu-filter', name); await page.keyboard.press('Enter'); await page.waitForTimeout(120); };
@@ -189,6 +192,7 @@ const tests = {
     await t.key('Mod+z'); await page.waitForTimeout(300); assert.notEqual(await fam('.c p'), 'Verdana'); assert.equal(await fam('h1'), 'Oswald');
     await t.hover('.c'); await t.hover('.c p'); await page.click('.grab'); await page.click('.menu-item:has-text("Font")'); await page.fill('.menu-filter', 'nope xyz'); await page.keyboard.press('Enter'); await page.waitForSelector('.toast:has-text("no font called")');
     await page.click('.grab'); await page.click('.menu-item:has-text("Font")'); await pick('comic neue'); await page.waitForTimeout(200); assert.equal(await fam('.c p'), 'Comic Neue');
+    await page.click('.grab'); await page.click('.menu-item:has-text("Font")'); await pick('ibm plex sans'); await page.waitForTimeout(200); assert.equal(await fam('.c p'), 'IBM Plex Sans');
     await t.open('<p>Bare</p>'); await t.select('p', 0, 4); await page.click('.bubble [aria-label=Font]'); await pick('Inter');
     assert.match(await t.src(), new RegExp(`^${link('Inter').replace(/[?+.]/g, '\\$&')}\n<p style="font-family: Inter, sans-serif;?">Bare</p>$`));
   },

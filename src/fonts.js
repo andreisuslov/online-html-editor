@@ -32,11 +32,13 @@ export async function lookUp(typed) {
   const name = typed.replace(/[^\w -]/g, '').trim().replace(/ +/g, ' ');
   const title = name.replace(/\b[a-z]/g, (c) => c.toUpperCase()); // Google's lookup is case-sensitive
   for (const n of new Set([name, title, title.replace(/^\w+/, (w) => w.toUpperCase())])) {
-    const reply = n && await fetch(address(n));
+    // Google's "no such font" reply can't be read across sites, so it looks like a failed request.
+    const reply = n && await fetch(address(n)).catch(() => null);
     if (!reply?.ok) continue;
     const real = (await reply.text()).match(/font-family: '([\w -]+)'/)?.[1] || n; // Google's own spelling
     return { name: real, stack: `"${real}", sans-serif`, google: true };
   }
+  await fetch(address('Inter')); // throws when it is the connection that failed
   return null;
 }
 export const hasFont = (prefix, name) => new RegExp(`fonts\\.googleapis\\.com/css2?\\?[^"'>]*family=${name.replace(/ /g, '(?:\\+|%20)')}(?![\\w+%])`).test(prefix);
